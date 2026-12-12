@@ -50,7 +50,7 @@ function mondayAppName(saved: { authConfig: { isComposioManaged: boolean } }) {
   return saved.authConfig.isComposioManaged ? "the Composio app" : "your organization's Monday app";
 }
 
-const server = new McpServer({ name: "composio-monday", version: "1.0.2" });
+const server = new McpServer({ name: "composio-monday", version: "1.0.3" });
 const stateDirectory = join(homedir(), ".voiceos");
 const stateFile = join(stateDirectory, "monday-composio-user.json");
 const legacyStateFile = new URL("./.composio-auth.json", import.meta.url);
@@ -203,8 +203,8 @@ type PrepareCreateItemOutput = {
   board?: { name: string; groups: Record<string, unknown>[]; columns: Record<string, unknown>[] };
 };
 const createItemDrafts = new Map<string, CreateItemDraft>();
-const prepareCreateItemDescription = "Start every Monday item creation here. If the latest open confirmation is Create item, a follow-up such as 'change the board to lin alg' or 'use the Homework group' revises that item. Pass only the changed board_name or group_id and replaces_draft_id from that confirmation. If the ID is unavailable, pass revises_item_name with the exact item name on that card. Ask which item to revise if the pending item is unclear. Prepare a fresh confirmation for the revised item. An explicit new action starts a separate request. An explicit item rename, or \"change the name to …\" while the Create item confirmation is active, changes item_name. Pass the new item_name and replaces_draft_id, or revises_item_name with the previous item name. Omit board and group fields unless the user asks to change them. Never use create_board for an item rename. If it is unclear which name the user means, ask whether they mean the board or the item. Board renaming is unavailable. Omitted group and column arguments are carried over on a revision; ask if a requested value cannot be matched. For a new item, pass item_name and the board the user specified in the request, including a clear reference such as 'that board'. Use board_name or a verified board_id. If the user did not specify a destination, omit both board fields and ask the user to choose. Do not infer a destination from past requests or board lists. If the result is board_choices, ask its question as the final response for that turn and wait for the user to say or type a board name. This is a clarification, so do not open a confirmation yet. A bare board name after that question answers it, even if the reply contains no verb. Call prepare_create_item again with that board_name and pending_item.draft_id as replaces_draft_id, or use revises_item_name with pending_item.item_name if the draft ID is unavailable. Do not list boards or items in response to that choice. Once preparation returns create_item_arguments, call create_item for confirmation. This tool only reads Monday. With a resolved board and without item_name or a revision, it returns groups and columns. Pass optional group_id (ID or title; omit for the top group) and only requested column_values keyed by actual column ID or exact title. Use exact status labels, ISO dates, and Monday person names or IDs. Pass create_item_arguments verbatim to create_item. Never silently drop a requested value.";
-const createItemDescription = "Use create_item_arguments from prepare_create_item verbatim. The card lets the user edit the item name and review the prepared board, group, and column values. If the user asks to change the board or group while this card is pending, call prepare_create_item to revise this draft and show the new Create item confirmation. Never say an item was created unless the result confirms its ID. Do not retry a write automatically.";
+const prepareCreateItemDescription = "Start every Monday item creation here. While a Create item card is open, a follow-up naming a destination without a new action verb, such as 'change the board to lin alg' or 'use the Homework group', changes that card's destination. It is not a request to rename or move a board or group. Call this tool again with replaces_draft_id from that card and only the changed board_name or group_id; omitted fields carry over. If the ID is unavailable, pass revises_item_name with the exact item name on that card. Ask which item to revise if the pending item is unclear. A request with a new action verb, such as 'create Task 3 in QA Group', is a new request: omit replaces_draft_id and revises_item_name, and pass the board and group it names. An explicit item rename, or \"change the name to …\" while the Create item confirmation is active, changes item_name. Pass the new item_name and replaces_draft_id, or revises_item_name with the previous item name. Omit board and group fields unless the user asks to change them. Never use create_board for an item rename. If it is unclear which name the user means, ask whether they mean the board or the item. Omitted group and column arguments are carried over on a revision; ask if a requested value cannot be matched. For a new item, pass item_name and the board the user specified in the request, including a clear reference such as 'that board'. Use board_name or a verified board_id. If the user did not specify a destination, omit both board fields and ask the user to choose. Do not infer a destination from past requests or board lists. If the result is board_choices, ask its question as the final response for that turn and wait for the user to say or type a board name. This is a clarification, so do not open a confirmation yet. A bare board name after that question answers it, even if the reply contains no verb. Call prepare_create_item again with that board_name and pending_item.draft_id as replaces_draft_id, or use revises_item_name with pending_item.item_name if the draft ID is unavailable. Do not list boards or items in response to that choice. Once preparation returns create_item_arguments, call create_item for confirmation. This tool only reads Monday. With a resolved board and without item_name or a revision, it returns groups and columns. Pass optional group_id (ID or title; omit for the top group) and only requested column_values keyed by actual column ID or exact title. Use exact status labels, ISO dates, and Monday person names or IDs. Pass create_item_arguments verbatim to create_item. Never silently drop a requested value.";
+const createItemDescription = "Use create_item_arguments from prepare_create_item verbatim. The card lets the user edit the item name and review the prepared board, group, and column values. If the user asks to change the board or group while this card is pending, that changes this card, not the board or group itself: call prepare_create_item with this draft_id as replaces_draft_id and only the changed field, then show the new card. Never say an item was created unless the result confirms its ID. Do not retry a write automatically.";
 const prepareUpdateItemSchema = z.object({
   board_id: id().optional(),
   board_name: nonempty().optional(),
@@ -370,7 +370,7 @@ type CreateGroupDraft = {
   };
 };
 const createGroupDrafts = new Map<string, CreateGroupDraft>();
-const prepareCreateGroupDescription = "Start here to create an empty group (section) on an existing Monday board. Pass the board name or a verified board ID, the new group name, and any requested position. Position defaults to bottom. For before or after, pass the reference group's name or verified ID in position.reference_group. If the result includes a question, ask it and use pending_group.draft_id as replaces_draft_id when the user answers. To revise the same pending group by voice, such as \"switch board to Board2\" or \"put it above Done\", pass replaces_draft_id and only the changed fields. Changing the board resets the position to bottom unless the user also gives one. Treat it as a correction only while a card for the same action is open and the user names a field without a new action verb; a request like \"delete Board2\" is a new request. The name and top/bottom are edited on the card. For a new request, start a fresh draft. Pass create_group_arguments verbatim to create_group for confirmation. This tool only reads Monday.";
+const prepareCreateGroupDescription = "Start here to create an empty group (section) on an existing Monday board, only when the user explicitly asks to create or add a group. While a Create item or Update item card is open, \"use the X group\" or \"put it in X\" changes that card's destination: use prepare_create_item or prepare_update_item, and if the group does not exist, ask instead of creating it. Pass the board name or a verified board ID, the new group name, and any requested position. Position defaults to bottom. For before or after, pass the reference group's name or verified ID in position.reference_group. If the result includes a question, ask it and use pending_group.draft_id as replaces_draft_id when the user answers. To revise the same pending group by voice, such as \"switch board to Board2\" or \"put it above Done\", pass replaces_draft_id and only the changed fields. Changing the board resets the position to bottom unless the user also gives one. Treat it as a correction only while a card for the same action is open and the user names a field without a new action verb; a request like \"delete Board2\" is a new request. The name and top/bottom are edited on the card. For a new request, start a fresh draft. Pass create_group_arguments verbatim to create_group for confirmation. This tool only reads Monday.";
 const createGroupDescription = "Use create_group_arguments from prepare_create_group verbatim to show the Create group confirmation. The card lets the user edit the group name and choose top or bottom when no reference group is set. It shows the prepared board and any relative position. To change the board or relative position by voice, call prepare_create_group with this draft_id as replaces_draft_id and only the changed field, then show the new card; this card is then refused. Approval creates one empty group on the reviewed board. Only report success when the result confirms the group ID. Check Monday before retrying an unconfirmed creation.";
 const prepareBoardActionSchema = z.object({
   board_id: id().optional(),
@@ -758,6 +758,7 @@ const updatesGlanceWidget = `<!doctype html>
 body { margin: 0; background: transparent; color: #eee; font: 13px/1.45 system-ui, sans-serif; }
 html[data-theme="light"] body { color: #222; }
 main { padding: 8px 14px; }
+h1 { margin: 0; font-size: 15px; font-weight: 600; padding-bottom: 4px; }
 article { padding: 8px 0; border-bottom: 1px solid #8884; }
 article:last-child { border-bottom: 0; }
 p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -777,7 +778,9 @@ new ResizeObserver(() => {
 addEventListener('message', event => {
   if (event.source !== parent || event.data?.type !== 'voiceos:init') return;
   document.documentElement.dataset.theme = event.data.theme?.mode ?? 'dark';
-  main.replaceChildren(...(event.data.data?.rows ?? []).map(({ text, date, author }) => {
+  const title = document.createElement('h1');
+  title.textContent = event.data.data?.title ?? '';
+  main.replaceChildren(title, ...(event.data.data?.rows ?? []).map(({ text, date, author }) => {
     const row = document.createElement('article');
     const body = document.createElement('p');
     body.textContent = text;
@@ -806,11 +809,10 @@ function readGlance(data: ReadOutput) {
       author: displayText(entry.author),
     }));
     if (visibleCount < count) rows.push({ text: `and ${count - visibleCount} more`, date: undefined, author: undefined });
-    return [
-      { type: "header", title: `Updates · ${data.itemName}`.slice(0, 60) },
-      rows.length ? { type: "widget", label: "Updates", height: 90, html: updatesGlanceWidget, data: { rows } }
-        : { type: "keyValue", pairs: [["Results", data.message]] },
-    ];
+    const title = `Updates · ${data.itemName}`.slice(0, 60);
+    // The native header sits flush left above a widget, so the widget draws its own title.
+    return rows.length ? [{ type: "widget", label: "Updates", height: 110, html: updatesGlanceWidget, data: { title, rows } }]
+      : [{ type: "header", title }, { type: "keyValue", pairs: [["Results", data.message]] }];
   }
   const rows = data.records.slice(0, visibleCount).map(entry => {
     const subtitle = isMembers ? (entry.role === "owner" ? "Owner" : "Subscriber")
@@ -1047,6 +1049,7 @@ async function prepareCreateItem(input: CreateItemInput): Promise<PrepareCreateI
   const prior = priorId ? createItemDrafts.get(priorId) : undefined;
   if (priorId && (!prior || prior.accountId !== accountId))
     throw new Error("The pending item expired or belongs to another account. Prepare it again.");
+  // A requested change retires the previous card even if the change fails; the draft stays revisable.
   if (prior) prior.retired = true;
   const draft_id = randomUUID();
   function replaceDraft(draft: CreateItemDraft) {
@@ -1137,7 +1140,7 @@ async function prepareCreateItem(input: CreateItemInput): Promise<PrepareCreateI
       ?? (groupMatches.length === 1 ? groupMatches[0] : undefined);
   const groupName = displayText(group?.title);
   if (!groupName || typeof group?.id !== "string")
-    throw new Error(`Choose a group on "${boardName}". Available groups: ${activeGroups.map(group => group.title).join(", ")}.`);
+    throw new Error(`${groupInput === undefined ? "Choose a group" : `There's no “${groupInput}” group`} on “${boardName}”. Available groups: ${activeGroups.map(group => group.title).join(", ")}.${prior ? " Ask which group to use, then revise this draft again." : ""}`);
   const assignees = assigneeLookup(lookup);
   const rows = await Promise.all(columnValues.map(async ({ key, value, type }) => {
     const matches = columns.filter(column => column.title === key);
@@ -1170,7 +1173,8 @@ async function prepareCreateItem(input: CreateItemInput): Promise<PrepareCreateI
     },
   });
   return {
-    status: "Ready for confirmation", message: "Use create_item_arguments to show the confirmation card.",
+    status: "Ready for confirmation",
+    message: `Use create_item_arguments to show the confirmation card. If the user then changes the board or group, call prepare_create_item with replaces_draft_id ${draft_id} and only that field.`,
     create_item_arguments: { draft_id, item_name: name, group_id: group.id, preview },
   };
 }
@@ -3044,10 +3048,9 @@ function pendingAccountCard(message: string) {
     function checkStatus() {
       clearTimeout(timer);
       if (!canInvoke || finished || document.hidden || requestId) return;
-      if (Date.now() >= deadline) {
-        show("Approval has not finished. Follow the steps below, then ask VoiceOS to check your Monday.com connection.");
-        return;
-      }
+      // Past three minutes, keep checking slowly: a reconnect that needs the admin install often takes longer.
+      if (Date.now() >= deadline) show("Approval has not finished. Follow the steps below, then ask VoiceOS to check your Monday.com connection.");
+      if (Date.now() >= deadline + 900000) return;
       requestId = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("_");
       requestTimeout = setTimeout(() => {
         requestId = undefined;
@@ -3083,7 +3086,7 @@ function pendingAccountCard(message: string) {
           if (install) install.hidden = result.connected;
         }
       }
-      if (!finished) timer = setTimeout(checkStatus, 5000);
+      if (!finished) timer = setTimeout(checkStatus, Date.now() >= deadline ? 15000 : 5000);
     });
 
     new ResizeObserver(() => {
