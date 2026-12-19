@@ -26,8 +26,8 @@ const env = {
 const identity = { userId: "voiceos-eventbrite-test" };
 const active = { ...identity, accountId: "ca_saved" };
 const expired = "Eventbrite connection expired. Say 'connect me to Eventbrite' to reconnect.";
-const readNames = ["list_events", "find_event", "get_event", "get_attendees", "list_ticket_classes", "get_orders", "create_event", "update_event", "unpublish_event", "cancel_event", "create_ticket_class", "update_ticket_class"];
-const writeNames = ["confirm_event_create", "confirm_event_update", "confirm_ticket_create", "confirm_ticket_update", "publish_event", "confirm_event_unpublish", "confirm_event_cancel"];
+const readNames = ["list_events", "find_event", "get_event", "get_attendees", "list_ticket_classes", "get_orders", "create_event", "update_event", "publish_event", "unpublish_event", "cancel_event", "create_ticket_class", "update_ticket_class"];
+const writeNames = ["confirm_event_create", "confirm_event_update", "confirm_ticket_create", "confirm_ticket_update", "confirm_event_publish", "confirm_event_unpublish", "confirm_event_cancel"];
 const names = ["connect_account", "connection_status", "disconnect_account", ...readNames, ...writeNames].sort();
 let client: Client;
 let notifications: string[];
@@ -473,9 +473,10 @@ test("get_event describes a bare in-person draft without placeholder wording", a
     ["Visibility", "Unlisted"],
     ["Description", "—"],
   ]);
-  expect(body.message).toBe(`Retrieved ${exampleEvent.name.text}.`);
+  expect(body.message).toContain(editLink);
+  expect(body.edit_url).toBe(editLink);
   expect(body._voiceos_glance.blocks[0].trailing).toBe("Draft");
-  expect(body._voiceos_glance.blocks[2]).toEqual(expect.objectContaining({ type: "widget", label: "View on Eventbrite", height: 60, data: { url: exampleEvent.url } }));
+  expect(body._voiceos_glance.blocks[2]).toEqual(expect.objectContaining({ type: "widget", label: "View on Eventbrite", height: 60, data: { url: exampleEvent.url, editUrl: editLink } }));
 });
 
 test("get_event returns the full expanded event and shows timing in the event's local timezone", async () => {
@@ -530,6 +531,43 @@ test("get_attendees returns only registration and check-in counts across pages",
 
 const ticketTarget = { event_id: exampleEvent.id, event_name: exampleEvent.name.text };
 const ticketEventData = { EVENTBRITE_GET_EVENT: { raw_response: exampleEvent } };
+test("a blank attendee name cannot trigger a roster search", async () => {
+  save();
+  await expect(invoke("get_attendees", undefined, { event_id: exampleEvent.id, name: "   " })).rejects.toThrow(/at least 1 character/);
+  expect(actionCalls()).toEqual([]);
+});
+
+test("named attendee lookup searches later pages and keeps identities off the card", async () => {
+  save();
+  scenario({ actionData: wrappedPage("attendees", [
+    { ...exampleAttendee, profile: { name: "Jamieson Doe" } }, exampleAttendee,
+  ], "next", 3), attendeePages: { next: wrappedPage("attendees", [
+    { ...exampleAttendee, profile: { first_name: "Jamie", last_name: "Kim" }, checked_in: false },
+  ]) } });
+  const lookup = async (name: string) => (await invoke("get_attendees", undefined, { event_id: exampleEvent.id, name })).body;
+  const body = await lookup(" jamie ");
+  expect(body).toMatchObject({ total: 3, checked_in: 2, matches_complete: true, matches: [
+    { name: "Jamie Park", checked_in: true }, { name: "Jamie Kim", checked_in: false },
+  ] });
+  expect(JSON.stringify(body._voiceos_glance)).not.toContain("Jamie");
+  for (const detail of ["Jamieson", exampleAttendee.profile.email, exampleAttendee.order_id]) {
+    expect(JSON.stringify(body)).not.toContain(detail);
+  }
+  expect((await lookup("JAMIE  KIM")).matches).toEqual([{ name: "Jamie Kim", checked_in: false }]);
+  expect(await lookup("Alex")).toMatchObject({ matches: [], matches_complete: true });
+  scenario({ actionData: wrappedPage("attendees", [{ checked_in: false }, { checked_in: true, profile: { name: "Jamie@example.test" } }]) });
+  expect(await lookup("Jamie")).toMatchObject({ matches: [], matches_complete: false });
+});
+
+test("publish blocks missing tickets before confirmation", async () => {
+  save();
+  scenario({ actionData: { ...exampleEvent, ticket_classes: [] } });
+  expect(await invoke("publish_event", undefined, targetInput)).toMatchObject({
+    isError: true, body: { message: "Add at least one ticket class before publishing." },
+  });
+  expect(actionCalls()).toEqual([eventLookup]);
+});
+
 const ticketLookup = ["EVENTBRITE_GET_EVENT", { event_id: exampleEvent.id, expand: "venue,ticket_classes" }];
 
 test("list_ticket_classes follows the cursor, maps prices and local dates, and fits five rows", async () => {
@@ -709,7 +747,8 @@ test.each(aggregateScans)("%s caps its scan and marks only unfinished totals as 
     ]));
     scenario({ actionData: wrappedPage(key, [row], "2", 99), [pagesKey]: pages });
     const start = actionCalls().length;
-    const result = await invoke(tool, undefined, { event_id: exampleEvent.id });
+    const result = await invoke(tool, undefined, { event_id: exampleEvent.id, ...(tool === "get_attendees" && { name: "Alex" }) });
+    if (tool === "get_attendees") expect(result.body).toMatchObject({ matches: [], matches_complete: !more });
     expect(actionCalls().length - start).toBe(20);
     expect(result).toMatchObject({ isError: false, body: { total: 99, [flag]: !more } });
     expect(result.body.message).toContain(more ? `at least ${amount}` : amount);
@@ -759,7 +798,7 @@ const draftEvent = {
 const exampleTicket = { id: "93714211", name: "General admission", quantity_total: 30 };
 
 async function prepareEvent(tool: "confirm_event_create" | "confirm_event_update" | "confirm_event_unpublish" | "confirm_event_cancel", args: object, onprogress?: (value: { progress: number }) => void) {
-  const verb = { confirm_event_create: "create_event", confirm_event_update: "update_event", confirm_event_unpublish: "unpublish_event", confirm_event_cancel: "cancel_event" }[tool];
+  const verb = { confirm_event_create: "create_event", confirm_event_update: "update_event", confirm_event_publish: "publish_event", confirm_event_unpublish: "unpublish_event", confirm_event_cancel: "cancel_event" }[tool];
   const prepared = await invoke(verb, onprogress, args);
   expect(prepared.isError).toBe(false);
   expect(prepared.body._voiceos_glance).toBeUndefined();
@@ -787,7 +826,7 @@ test("confirm_event_create resolves the organization and creates only a draft, w
     ...draft, name: draftInput.name, description: "<Welcome> & enjoy\r\nBring 'ink'.",
   });
   expect(response).toMatchObject({ isError: false, body: {
-    event: draftEvent, edit_url: editLink, message: "Created an Eventbrite draft. Add a ticket class before publishing.",
+    event: draftEvent, edit_url: editLink, message: `Created an Eventbrite draft. Add a ticket class before publishing. Edit on Eventbrite: ${editLink}`,
   } });
   expect(response.body._voiceos_glance.blocks[2]).toMatchObject({ label: "Edit on Eventbrite", data: { url: editLink } });
   expect(response.body._voiceos_glance.blocks[1].pairs[0]).toEqual([
@@ -1119,7 +1158,7 @@ test("an accepted write with an unexpected response shape still reports success"
     EVENTBRITE_CREATE_EVENT: { id: "new-1" },
   } });
   expect(await invoke("confirm_event_create", undefined, await prepareEvent("confirm_event_create", draftInput))).toMatchObject({
-    isError: false, body: { event: { id: "new-1" }, message: "Created an Eventbrite draft. Add a ticket class before publishing." },
+    isError: false, body: { event: { id: "new-1" }, message: "Created an Eventbrite draft. Add a ticket class before publishing. Edit on Eventbrite: https://www.eventbrite.com/manage/events/new-1/details" },
   });
 });
 
@@ -1296,14 +1335,13 @@ test.each([
 });
 
 const lifecycleWrites = [
-  ["publish_event", "EVENTBRITE_PUBLISH_EVENT", "published", "Published"],
+  ["confirm_event_publish", "EVENTBRITE_PUBLISH_EVENT", "published", "Published"],
   ["confirm_event_unpublish", "EVENTBRITE_UNPUBLISH_EVENT", "unpublished", "Unpublished"],
   ["confirm_event_cancel", "EVENTBRITE_CANCEL_EVENT", "canceled", "Canceled"],
 ] as const;
 const eventLookup = ["EVENTBRITE_GET_EVENT", { event_id: exampleEvent.id, expand: "venue,ticket_classes" }];
 
-async function lifecycleInput(tool: string, target = targetInput) {
-  if (tool !== "confirm_event_cancel" && tool !== "confirm_event_unpublish") return target;
+async function lifecycleInput(tool: typeof lifecycleWrites[number][0], target = targetInput) {
   scenario({ actionDataBySlug: {
     EVENTBRITE_GET_EVENT: { ...exampleEvent, name: { text: target.event_name } },
     EVENTBRITE_LIST_EVENT_ORDERS: wrappedPage("orders", []),
@@ -1311,13 +1349,52 @@ async function lifecycleInput(tool: string, target = targetInput) {
   return prepareEvent(tool, target);
 }
 
+test("publish warns only for in-person TBA, requires the reviewed warning and links to editing", async () => {
+  save();
+  const event = { ...exampleEvent, venue: null };
+  scenario({ actionDataBySlug: { EVENTBRITE_GET_EVENT: event, EVENTBRITE_PUBLISH_EVENT: { published: true } } });
+  const card = await prepareEvent("confirm_event_publish", targetInput);
+  expect(card.preview.venue_warning).toBe("Venue is still To be announced. Attendees will see TBA until you add one on eventbrite.com.");
+  expect((await invoke("confirm_event_publish", undefined, { ...card, preview: { event: card.preview.event, when: card.preview.when } })).isError).toBe(true);
+  expect(actionCalls()).toEqual([eventLookup]);
+  const { body } = await invoke("confirm_event_publish", undefined, card);
+  expect(body).toMatchObject({ published: true, edit_url: editLink, message: expect.stringContaining(editLink) });
+  expect(body._voiceos_glance.blocks[2]).toMatchObject({ label: "Edit on Eventbrite", data: { url: editLink } });
+  scenario({ actionData: { ...event, online_event: true } });
+  expect((await prepareEvent("confirm_event_publish", targetInput)).preview.venue_warning).toBeUndefined();
+});
+
+test.each([
+  [{ venue: null }, "The venue changed."],
+  [{ ticket_classes: [] }, "Add at least one ticket class"],
+] as const)("publish rechecks readiness after confirmation: %j", async (changes, message) => {
+  save();
+  const card = await lifecycleInput("confirm_event_publish");
+  scenario({ actionData: { ...exampleEvent, ...changes } });
+  expect(await invoke("confirm_event_publish", undefined, card)).toMatchObject({ isError: true, body: { message: expect.stringContaining(message) } });
+  expect(actionCalls()).toEqual([eventLookup, eventLookup]);
+});
+
+test("publish checks ticket classes when the expansion is missing", async () => {
+  save();
+  scenario({ actionDataBySlug: {
+    EVENTBRITE_GET_EVENT: { ...exampleEvent, ticket_classes: null },
+    EVENTBRITE_LIST_TICKET_CLASSES: wrappedPage("ticket_classes", []),
+  } });
+  expect(await invoke("publish_event", undefined, targetInput)).toMatchObject({
+    isError: true, body: { message: "Add at least one ticket class before publishing." },
+  });
+  expect(actionCalls()).toEqual([eventLookup, ["EVENTBRITE_LIST_TICKET_CLASSES", { event_id: exampleEvent.id }]]);
+});
+
 test("publish and cancel cards show the confirmed event name and explicit warnings", () => {
-  const publish = manifest.tools.find(tool => tool.name === "publish_event")!.confirmation!.root;
+  const publish = manifest.tools.find(tool => tool.name === "confirm_event_publish")!.confirmation!.root;
   const cancel = manifest.tools.find(tool => tool.name === "confirm_event_cancel")!.confirmation!.root;
-  const target = { type: "keyValue", rows: [{ label: "Event", value: "{{event_name}}" }] };
+  const target = { type: "keyValue", rows: [{ label: "Event", value: "{{preview.event}}" }, { label: "When", value: "{{preview.when}}" }] };
+  expect(publish.children).toContainEqual(expect.objectContaining({ visibleIf: "{{preview.venue_warning}}", text: "{{preview.venue_warning}}", color: "warning" }));
   expect(publish.children).toContainEqual(target);
   expect(publish.children).toContainEqual(expect.objectContaining({
-    color: "warning", text: expect.stringMatching(/go live publicly.*buy tickets/),
+    color: "warning", text: "This event will go live. Ticket availability follows your sales settings.",
   }));
   expect(publish.footer).toEqual([{ type: "actions", items: [
     { label: "Cancel", role: "cancel" }, { label: "Publish", role: "confirm", color: "accent" },
@@ -1395,17 +1472,19 @@ test.each([
   ["ARGUMENTS_ERROR", "Event description is missing.", "Add an event description before publishing."],
 ] as const)("publish_event maps Eventbrite’s %s validation error to actionable guidance", async (code, error_description, message) => {
   save();
+  const card = await lifecycleInput("confirm_event_publish");
   scenario({ actionDataBySlug: {
     EVENTBRITE_GET_EVENT: exampleEvent,
     EVENTBRITE_PUBLISH_EVENT: { data: { raw_response: { status_code: 400, error: code, error_description } } },
   } });
-  expect(await invoke("publish_event", undefined, targetInput)).toMatchObject({ isError: true, body: { message } });
-  expect(actionCalls()).toEqual([eventLookup, ["EVENTBRITE_PUBLISH_EVENT", { event_id: exampleEvent.id }]]);
+  expect(await invoke("confirm_event_publish", undefined, card)).toMatchObject({ isError: true, body: { message } });
+  expect(actionCalls()).toEqual([eventLookup, eventLookup, ["EVENTBRITE_PUBLISH_EVENT", { event_id: exampleEvent.id }]]);
   expect(notifications).toEqual([]);
 });
 
 test("publish_event reports multiple missing fields from Eventbrite validation details", async () => {
   save();
+  const card = await lifecycleInput("confirm_event_publish");
   scenario({
     actionDataBySlug: { EVENTBRITE_GET_EVENT: exampleEvent },
     actionHttpStatusBySlug: { EVENTBRITE_PUBLISH_EVENT: 400 },
@@ -1414,10 +1493,10 @@ test("publish_event reports multiple missing fields from Eventbrite validation d
       errors: { "event.description": ["This field is required."], "event.venue_id": ["This field is required."] },
     },
   });
-  expect(await invoke("publish_event", undefined, targetInput)).toMatchObject({ isError: true, body: {
+  expect(await invoke("confirm_event_publish", undefined, card)).toMatchObject({ isError: true, body: {
     message: `Add a venue on eventbrite.com or mark the event online before publishing. Add an event description before publishing. ${editLink}`,
   } });
-  expect(actionCalls()).toEqual([eventLookup, ["EVENTBRITE_PUBLISH_EVENT", { event_id: exampleEvent.id }]]);
+  expect(actionCalls()).toEqual([eventLookup, eventLookup, ["EVENTBRITE_PUBLISH_EVENT", { event_id: exampleEvent.id }]]);
 });
 
 test("confirm_event_cancel passes through a CANNOT_CANCEL that doesn't mention orders", async () => {
@@ -1769,6 +1848,7 @@ test.each(["cancel_event", "unpublish_event"])("%s refuses an incomplete order s
 });
 
 test.each([
+  ["confirm_event_publish", "publish_event", "EVENTBRITE_PUBLISH_EVENT", "published"],
   ["confirm_event_cancel", "cancel_event", "EVENTBRITE_CANCEL_EVENT", "canceled"],
   ["confirm_event_unpublish", "unpublish_event", "EVENTBRITE_UNPUBLISH_EVENT", "unpublished"],
 ] as const)("%s requires a current single-use draft with the reviewed event and date", async (tool, prepare, slug, status) => {

@@ -496,6 +496,7 @@ const findEventSchema = z.object({
   change_organization: z.boolean().optional(),
 }).strict();
 const attendeesSchema = eventIdSchema.extend({
+  name: z.string().trim().min(1).optional(),
   status: z.enum(["attending", "not_attending", "all"]).optional(),
 });
 const ordersSchema = eventIdSchema.extend({
@@ -619,6 +620,7 @@ const eventSchema = z.object({
   online_event: z.boolean().optional(),
   is_reserved_seating: z.boolean().optional(),
   listed: z.boolean().optional(),
+  venue_id: z.string().nullish(),
   venue: z.object({
     name: z.string().nullish(),
     address: z.object({ localized_address_display: z.string().nullish() }).passthrough().nullish(),
@@ -671,14 +673,14 @@ async function listEvents(input: z.infer<typeof listEventsSchema>): Promise<Tool
   };
 }
 
-const normalizeEventName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
+const normalizeName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
 
 // Newest first so the 10-page cap covers upcoming events in large organizations.
 async function findEvent({ name, organization_id, change_organization }: z.infer<typeof findEventSchema>) {
   const resolved = await resolveOrganization(organization_id, change_organization);
   if (resolved.organizations) return organizationChoices(resolved.organizations).data;
 
-  const query = normalizeEventName(name);
+  const query = normalizeName(name);
   const exact: { event_id: string; event_name: string; start: string | null; status: string }[] = [];
   const contains: typeof exact = [];
   let continuation: string | undefined;
@@ -687,7 +689,7 @@ async function findEvent({ name, organization_id, change_organization }: z.infer
     for (const event of page.records) {
       const event_name = event.name?.text;
       if (!event_name) continue;
-      const candidate = normalizeEventName(event_name);
+      const candidate = normalizeName(event_name);
       if (!candidate.includes(query)) continue;
       const matches = candidate === query ? exact : contains;
       matches.push({ event_id: event.id, event_name, start: event.start?.local ?? null, status: event.status });
@@ -709,25 +711,36 @@ async function fetchEvent(eventId: string) {
 }
 
 // Link-only panel. VoiceOS drops widgets under 60px tall and opens the URL itself.
-function eventLink(url: string | null | undefined, label: "View on Eventbrite" | "Edit on Eventbrite") {
-  if (!url?.startsWith("https://")) return [];
+function eventLinks(viewUrl: string | null | undefined, editUrl?: string) {
+  const view = viewUrl?.startsWith("https://") ? viewUrl : undefined;
+  const url = view || editUrl;
+  if (!url) return [];
+  const label = view ? "View on Eventbrite" : "Edit on Eventbrite";
   const html = `<!doctype html><meta charset="utf-8"><style>
 :root{--link:#7eafff}html[data-theme=light]{--link:#205db2}
-html,body{height:100%}body{margin:0;padding:0 14px;display:flex;align-items:center;background:transparent;
+html,body{height:100%}body{margin:0;padding:0 14px;display:flex;align-items:center;gap:12px;background:transparent;
   font:13px/18px -apple-system,BlinkMacSystemFont,system-ui,sans-serif}
 button{cursor:pointer;color:var(--link);border:0;background:transparent;font:inherit;font-weight:500;padding:0}
 button:hover{text-decoration:underline}button:disabled{opacity:.5;cursor:default}
-</style><button type="button" disabled>${label} ↗</button><script>
-const button=document.querySelector('button');let url;
+</style><button id="url" disabled>${label} ↗</button>${view && editUrl ? '<button id="editUrl" disabled>Edit on Eventbrite ↗</button>' : ''}<script>
 addEventListener('message',event=>{if(event.source!==parent||event.data?.type!=='voiceos:init')return;
-  document.documentElement.dataset.theme=event.data.theme?.mode??'dark';url=event.data.data?.url;button.disabled=typeof url!=='string'});
-button.addEventListener('click',()=>{if(url)parent.postMessage({type:'voiceos:openUrl',url},'*')});
+  document.documentElement.dataset.theme=event.data.theme?.mode??'dark';
+  for(const button of document.querySelectorAll('button')){
+    const link=event.data.data?.[button.id];
+    button.disabled=typeof link!=='string';
+    button.onclick=()=>parent.postMessage({type:'voiceos:openUrl',url:link},'*');
+  }
+});
 </script>`;
-  return [{ type: "widget", label, height: 60, html, data: { url } }];
+  return [{ type: "widget", label, height: 60, html, data: { url, editUrl: view ? editUrl : undefined } }];
 }
 
 function eventEditLink(id: string) {
   return `https://www.eventbrite.com/manage/events/${encodeURIComponent(id)}/details`;
+}
+
+function venueTba(event: z.infer<typeof eventSchema>) {
+  return !event.online_event && !event.venue?.name?.trim() && !event.venue?.address?.localized_address_display?.trim() && !event.venue_id;
 }
 
 async function getEvent(eventId: string): Promise<ToolOutput> {
@@ -735,13 +748,14 @@ async function getEvent(eventId: string): Promise<ToolOutput> {
   const title = event.name?.text || "Eventbrite event";
   const when = eventWhen(event.start, event.end);
   const venue = [event.venue?.name, event.venue?.address?.localized_address_display].filter(Boolean).join(" · ");
+  const edit_url = venueTba(event) ? eventEditLink(event.id) : undefined;
   const classCount = event.ticket_classes?.length;
   const tickets = [
     classCount === undefined ? undefined : classCount ? `${classCount} ticket ${classCount === 1 ? "class" : "classes"}` : "No ticket classes yet",
     event.capacity ? `Capacity ${event.capacity}` : undefined,
   ].filter(Boolean).join(" · ");
   return {
-    data: { event, message: `Retrieved ${title}.` },
+    data: { event, edit_url, message: `Retrieved ${title}.${edit_url ? ` Edit on Eventbrite: ${edit_url}` : ""}` },
     blocks: [
       { type: "header", title: cardTitle(title), trailing: eventStatus(event.status) },
       { type: "keyValue", pairs: [
@@ -751,7 +765,7 @@ async function getEvent(eventId: string): Promise<ToolOutput> {
         ...(event.listed === undefined ? [] : [["Visibility", event.listed ? "Listed publicly" : "Unlisted"]]),
         ["Description", cardText(event.summary || event.description?.text || "")],
       ] },
-      ...eventLink(event.url, "View on Eventbrite"),
+      ...eventLinks(event.url, edit_url),
     ],
   };
 }
@@ -774,15 +788,40 @@ async function readAggregatePages<T>(slug: string, args: Record<string, unknown>
   return { total, records, complete: false };
 }
 
-async function getAttendees({ event_id, status }: z.infer<typeof attendeesSchema>): Promise<ToolOutput> {
+const attendeeSchema = z.object({
+  checked_in: z.boolean(),
+  profile: z.object({
+    name: z.string().nullish(), first_name: z.string().nullish(), last_name: z.string().nullish(),
+  }).nullish(),
+});
+
+function findAttendees(records: z.infer<typeof attendeeSchema>[], query: string, complete: boolean) {
+  const search = normalizeName(query);
+  const matches = [];
+  for (const { profile, checked_in } of records) {
+    const name = profile?.name?.trim() || [profile?.first_name, profile?.last_name].filter(Boolean).join(" ").trim();
+    // Eventbrite may use an email as a display name. Never return it as a match.
+    if (!name || name.includes("@")) {
+      complete = false;
+      continue;
+    }
+    const full = normalizeName(name);
+    const first = normalizeName(profile?.first_name || full.split(" ")[0]);
+    if (search === first || search === full) matches.push({ name, checked_in });
+  }
+  return { matches, matches_complete: complete };
+}
+
+async function getAttendees({ event_id, status, name }: z.infer<typeof attendeesSchema>): Promise<ToolOutput> {
   const { total, records, complete } = await readAggregatePages("EVENTBRITE_LIST_EVENT_ATTENDEES", {
     event_id, ...(status && status !== "all" ? { status } : {}),
-  }, "attendees", z.object({ checked_in: z.boolean() }));
+  }, "attendees", attendeeSchema);
   const checkedIn = records.filter(attendee => attendee.checked_in).length;
   const registrationCount = total === null ? "Attendee total unavailable" : `${total} ${total === 1 ? "attendee" : "attendees"} in total`;
   const message = `${registrationCount}; ${complete ? "" : "at least "}${checkedIn} checked in.`;
   return {
-    data: { total, checked_in: checkedIn, checked_in_complete: complete, message },
+    data: { total, checked_in: checkedIn, checked_in_complete: complete, message,
+      ...(name && findAttendees(records, name, complete)) },
     blocks: [
       { type: "header", title: "Eventbrite attendees" },
       { type: "stats", items: [
@@ -949,7 +988,7 @@ server.registerTool("get_event", {
 
 server.registerTool("get_attendees", {
   title: "Get Eventbrite attendees",
-  description: "Use to count how many people registered or checked in. Always call this tool to get current numbers, even if you answered a similar question earlier, because registrations and check-ins change. This tool does not return names or emails. For a specific person, ask the user to check Eventbrite on the web. Call find_event to find the event_id when the user names the event.",
+  description: "For 'Did Sarah check in?' or 'Is Sarah registered?', pass the person's first or full name in name. Answer by voice using matches. Ask for clarification for multiple matches. If matches_complete is false, explain the search was incomplete and never conclude someone is absent. For attendance totals omit name. Never display names or list attendees. Always get fresh data. Use find_event to resolve named events.",
   inputSchema: attendeesSchema,
   annotations: { readOnlyHint: true, openWorldHint: true },
 }, (input, extra) => withFeedback("Get Eventbrite attendees", "read", extra, () => getAttendees(input)));
@@ -963,7 +1002,7 @@ server.registerTool("list_ticket_classes", {
 
 server.registerTool("get_orders", {
   title: "Get Eventbrite orders",
-  description: "Use for order counts and total amounts only. Always call this tool to get current numbers, even if you answered a similar question earlier, because registrations and check-ins change. This tool does not return buyer details. For a specific buyer or order, ask the user to check Eventbrite on the web. Call find_event to find the event_id when the user names the event.",
+  description: "Use only for order counts and gross sales. For registration or check-in questions about a person, call get_attendees with their name. Always fetch fresh totals. For buyer details or individual orders, direct the user to Eventbrite. Use find_event to resolve named events.",
   inputSchema: ordersSchema,
   annotations: { readOnlyHint: true, openWorldHint: true },
 }, (input, extra) => withFeedback("Get Eventbrite orders", "read", extra, () => getOrders(input)));
@@ -1056,8 +1095,8 @@ const confirmTicketUpdateSchema = z.object({
 
 async function requireMatchingEvent(eventId: string, eventName: string) {
   const event = await fetchEvent(eventId);
-  const expected = normalizeEventName(eventName);
-  if (!expected || event.id !== eventId || normalizeEventName(event.name?.text ?? "") !== expected) {
+  const expected = normalizeName(eventName);
+  if (!expected || event.id !== eventId || normalizeName(event.name?.text ?? "") !== expected) {
     throw new CardError("The Eventbrite event no longer matches the confirmed name. Re-check the event with find_event before trying again.", "Event name changed. Check the event again.");
   }
   return event;
@@ -1138,8 +1177,7 @@ type EventChanges = { name?: string; description?: string; capacity?: number; st
 type PreservedTimes = Partial<Record<"start" | "end", { utc: string; timezone?: string }>>;
 type UpdateRequest = Omit<z.infer<typeof prepareUpdateEventSchema>, "replaces_draft_id" | "start_fresh">;
 type EventDraft =
-  | { kind: "unpublish"; event_id: string; event_name: string }
-  | { kind: "cancel"; event_id: string; event_name: string }
+  | { kind: StatusAction; event_id: string; event_name: string }
   | { kind: "create"; organizationId: string; start: EventTime; end: EventTime; online_event: boolean; currency: string; listed: boolean }
   | { kind: "update"; event_id: string; event_name: string; changes: EventChanges; timeFields: string[];
       preservedTimes: PreservedTimes; request: UpdateRequest }
@@ -1150,7 +1188,7 @@ type StoredDraft = EventDraft & { preview: Record<string, string>; created: numb
 
 const eventDrafts = new Map<string, StoredDraft>();
 const draftTools: Record<EventDraft["kind"], string> = {
-  unpublish: "unpublish_event", cancel: "cancel_event", create: "create_event", update: "update_event",
+  publish: "publish_event", unpublish: "unpublish_event", cancel: "cancel_event", create: "create_event", update: "update_event",
   ticket_create: "create_ticket_class", ticket_update: "update_ticket_class",
 };
 function eventDraftError(kind: EventDraft["kind"]) {
@@ -1242,7 +1280,8 @@ async function createEvent(input: z.infer<typeof createEventSchema>): Promise<To
   const { record: event, payload } = written(eventSchema, raw);
   const id = z.object({ id: requiredText }).safeParse(payload);
   const edit_url = id.success ? eventEditLink(id.data.id) : undefined;
-  const message = "Created an Eventbrite draft. Add a ticket class before publishing.";
+  const message = "Created an Eventbrite draft. Add a ticket class before publishing." +
+    (!draft.online_event && edit_url ? ` Edit on Eventbrite: ${edit_url}` : "");
   return {
     data: { event: event ?? payload, edit_url, message },
     blocks: [
@@ -1251,7 +1290,7 @@ async function createEvent(input: z.infer<typeof createEventSchema>): Promise<To
         ["When", draft.preview.when],
         ["Next", "Add a ticket class before publishing."],
       ] },
-      ...eventLink(edit_url, "Edit on Eventbrite"),
+      ...eventLinks(undefined, edit_url),
     ],
   };
 }
@@ -1529,7 +1568,7 @@ async function prepareUpdateTicketClass(input: z.infer<typeof updateTicketClassS
   const event = await requireTicketEvent(event_id, event_name);
   const ticket = (await fetchTicketClasses(event_id)).find(ticket => ticket.id === ticket_class_id);
   if (!ticket) throw new Error("The Eventbrite ticket class was not found. Call list_ticket_classes again.");
-  if (normalizeEventName(ticket.name) !== normalizeEventName(ticket_class_name)) {
+  if (normalizeName(ticket.name) !== normalizeName(ticket_class_name)) {
     throw new CardError("The Eventbrite ticket class no longer matches the confirmed name. Call list_ticket_classes again.", "Ticket name changed. Check the class again.");
   }
 
@@ -1702,22 +1741,39 @@ function refundInstruction(id: string, action: "cancel" | "unpublish") {
   return `Refund the event’s orders on eventbrite.com before canceling. ${eventEditLink(id)}`;
 }
 
-async function prepareEventStatus(target: z.infer<typeof eventTargetSchema>, action: "cancel" | "unpublish") {
-  const event = await requireMatchingEvent(target.event_id, target.event_name);
+async function requireTickets(event: z.infer<typeof eventSchema>) {
+  const tickets = event.ticket_classes ?? await fetchTicketClasses(event.id);
+  if (!tickets.length) throw new Error("Add at least one ticket class before publishing.");
+}
+
+async function hasActiveOrders(eventId: string) {
   const seen = new Set<string>();
   let continuation: string | null = null;
   do {
     const page = readPage(await executeAction("EVENTBRITE_LIST_EVENT_ORDERS", {
-      event_id: target.event_id, status: "active", ...(continuation && { continuation }),
+      event_id: eventId, status: "active", ...(continuation && { continuation }),
     }), "orders", z.object({}));
-    if (page.records.length) return { message: refundInstruction(event.id, action) };
+    if (page.records.length) return true;
     continuation = page.next_continuation;
     if (continuation && seen.has(continuation)) throw new Error("Eventbrite repeated an order page.");
     if (continuation) seen.add(continuation);
   } while (continuation);
+  return false;
+}
+
+async function prepareEventStatus(target: z.infer<typeof eventTargetSchema>, action: StatusAction) {
+  const event = await requireMatchingEvent(target.event_id, target.event_name);
+  if (action === "publish") {
+    await requireTickets(event);
+  } else if (await hasActiveOrders(event.id)) {
+    return { message: refundInstruction(event.id, action) };
+  }
   const when = eventWhen(event.start, event.end);
   if (!when) throw new Error("Eventbrite did not provide the event date. Check the event before continuing.");
-  return { [`confirm_event_${action}_arguments`]: saveEventDraft({ kind: action, ...target }, { event: event.name?.text || target.event_name, when }) };
+  const preview = { event: event.name?.text || target.event_name, when,
+    ...(action === "publish" && venueTba(event) && { venue_warning: "Venue is still To be announced. Attendees will see TBA until you add one on eventbrite.com." }),
+  };
+  return { [`confirm_event_${action}_arguments`]: saveEventDraft({ kind: action, ...target }, preview) };
 }
 
 function eventRejection(action: StatusAction, error: unknown, id: string) {
@@ -1739,10 +1795,14 @@ function eventRejection(action: StatusAction, error: unknown, id: string) {
   return error;
 }
 
-async function changeEventStatus({ event_id, event_name }: z.infer<typeof eventTargetSchema>, action: StatusAction, reviewedWhen?: string): Promise<ToolOutput> {
+async function changeEventStatus({ event_id, event_name, kind: action, preview }: StoredDraft & { kind: StatusAction }): Promise<ToolOutput> {
   const event = await requireMatchingEvent(event_id, event_name);
   const name = event.name?.text || event_name;
-  if (reviewedWhen && reviewedWhen !== eventWhen(event.start, event.end)) throw new Error(`The event date changed. Call ${action}_event again.`);
+  if (preview.when !== eventWhen(event.start, event.end)) throw new Error(`The event date changed. Call ${action}_event again.`);
+  if (action === "publish") {
+    await requireTickets(event);
+    if (venueTba(event) !== Boolean(preview.venue_warning)) throw new Error("The venue changed. Call publish_event again.");
+  }
   const [status, slug, label] = {
     publish: ["published", "EVENTBRITE_PUBLISH_EVENT", "Published"],
     unpublish: ["unpublished", "EVENTBRITE_UNPUBLISH_EVENT", "Unpublished"],
@@ -1754,23 +1814,32 @@ async function changeEventStatus({ event_id, event_name }: z.infer<typeof eventT
   const { record, payload } = written(z.object({ [status]: z.boolean() }), raw);
   const confirmed = record?.[status];
   if (confirmed === false) throw new Error(`Eventbrite reported that it could not ${action} this event.`);
+  const edit_url = confirmed && action === "publish" && preview.venue_warning ? eventEditLink(event_id) : undefined;
   const message = confirmed
-    ? `${label} ${name}.`
+    ? `${label} ${name}.${edit_url ? ` Edit on Eventbrite: ${edit_url}` : ""}`
     : `Eventbrite accepted the request to ${action} ${name}. Check the event status before retrying.`;
   return {
-    data: { event_id, event_name: name, [status]: confirmed, response: payload, message },
-    blocks: statusGlance(cardTitle(name), confirmed ? label : "Request accepted. Check the event status."),
+    data: { event_id, event_name: name, [status]: confirmed, response: payload, edit_url, message },
+    blocks: [...statusGlance(cardTitle(name), confirmed ? label : "Request accepted. Check the event status."), ...eventLinks(undefined, edit_url)],
   };
 }
 
-server.registerTool("publish_event", {
-  title: "Publish Eventbrite event",
-  description: "Use when the user asks to publish an Eventbrite event or put it live for ticket sales. Call find_event to find the event_id and current event_name when the user names the event.",
-  inputSchema: eventTargetSchema,
-  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-}, (input, extra) => withFeedback("Publish Eventbrite event", "write", extra, () => changeEventStatus(input, "publish")));
-
 const confirmStatusSchema = z.object({ draft_id: requiredText, preview: z.object({ event: z.string().min(1), when: z.string().min(1) }).strict() }).strict();
+
+server.registerTool("publish_event", {
+  title: "Prepare Eventbrite publishing",
+  description: "Use find_event to identify the event, then check tickets and venue here. A TBA venue is allowed. Pass confirm_event_publish_arguments unchanged to confirm_event_publish to show the confirmation card.",
+  inputSchema: eventTargetSchema,
+  annotations: { readOnlyHint: true, openWorldHint: true },
+}, input => prepareOutput(() => prepareEventStatus(input, "publish")));
+
+server.registerTool("confirm_event_publish", {
+  title: "Publish Eventbrite event",
+  description: "Only call with the arguments returned by publish_event.",
+  inputSchema: confirmStatusSchema.extend({ preview: confirmStatusSchema.shape.preview.extend({ venue_warning: z.string().min(1).optional() }) }),
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+}, (input, extra) => withFeedback("Publish Eventbrite event", "write", extra, () =>
+  changeEventStatus(takeEventDraft(input.draft_id, "publish", input.preview))));
 
 server.registerTool("unpublish_event", {
   title: "Prepare Eventbrite unpublishing",
@@ -1786,7 +1855,7 @@ server.registerTool("confirm_event_unpublish", {
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 }, (input, extra) => withFeedback("Unpublish Eventbrite event", "write", extra, () => {
   const draft = takeEventDraft(input.draft_id, "unpublish", input.preview);
-  return changeEventStatus(draft, "unpublish", draft.preview.when);
+  return changeEventStatus(draft);
 }));
 
 server.registerTool("cancel_event", {
@@ -1803,7 +1872,7 @@ server.registerTool("confirm_event_cancel", {
   annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
 }, (input, extra) => withFeedback("Cancel Eventbrite event", "write", extra, () => {
   const draft = takeEventDraft(input.draft_id, "cancel", input.preview);
-  return changeEventStatus(draft, "cancel", draft.preview.when);
+  return changeEventStatus(draft);
 }));
 
 await server.connect(new StdioServerTransport());

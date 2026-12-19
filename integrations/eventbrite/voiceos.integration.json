@@ -124,11 +124,12 @@
     {
       "name": "get_attendees",
       "title": "Get Eventbrite attendees",
-      "description": "Count an event's attendees and check-ins",
+      "description": "Check if someone registered or checked in by name, or count attendees and check-ins",
       "inputSchema": {
         "type": "object",
         "properties": {
           "event_id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
           "status": { "type": "string", "enum": ["attending", "not_attending", "all"] }
         },
         "required": ["event_id"],
@@ -500,8 +501,8 @@
     },
     {
       "name": "publish_event",
-      "title": "Publish Eventbrite event",
-      "description": "Publish a draft event",
+      "title": "Prepare Eventbrite publishing",
+      "description": "Prepare to publish an event",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -510,6 +511,29 @@
         },
         "required": ["event_id", "event_name"],
         "additionalProperties": false
+      }
+    },
+    {
+      "name": "confirm_event_publish",
+      "title": "Publish Eventbrite event",
+      "description": "Publish the event after you confirm",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "draft_id": { "type": "string", "minLength": 1 },
+          "preview": {
+            "type": "object",
+            "properties": {
+              "event": { "type": "string", "minLength": 1 },
+              "when": { "type": "string", "minLength": 1 },
+              "venue_warning": { "type": "string", "minLength": 1 }
+            },
+            "required": ["event", "when"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["draft_id", "preview"],
+        "additionalProperties": false
       },
       "confirmation": {
         "schemaVersion": 1,
@@ -517,8 +541,9 @@
           "type": "card",
           "title": "Publish Eventbrite event",
           "children": [
-            { "type": "keyValue", "rows": [{ "label": "Event", "value": "{{event_name}}" }] },
-            { "type": "text", "text": "This event will go live publicly, and attendees will be able to buy tickets.", "color": "warning" }
+            { "type": "keyValue", "rows": [{ "label": "Event", "value": "{{preview.event}}" }, { "label": "When", "value": "{{preview.when}}" }] },
+            { "type": "text", "text": "This event will go live. Ticket availability follows your sales settings.", "color": "warning" },
+            { "type": "text", "visibleIf": "{{preview.venue_warning}}", "text": "{{preview.venue_warning}}", "color": "warning" }
           ],
           "footer": [{ "type": "actions", "items": [
             { "label": "Cancel", "role": "cancel" },

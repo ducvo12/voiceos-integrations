@@ -70,7 +70,8 @@ tools never do.
 | `confirm_ticket_create` | Composio proxy | yes | Free, Paid or Donation |
 | `update_ticket_class` | `EVENTBRITE_GET_EVENT`, `EVENTBRITE_LIST_TICKET_CLASSES` | no | validates target and prepares the confirmation |
 | `confirm_ticket_update` | Composio proxy | yes | edit or hide a class |
-| `publish_event` | `EVENTBRITE_PUBLISH_EVENT` | yes | high-impact warning |
+| `publish_event` | `EVENTBRITE_GET_EVENT` | no | check tickets and venue |
+| `confirm_event_publish` | `EVENTBRITE_PUBLISH_EVENT` | yes | high-impact warning |
 | `unpublish_event` | `EVENTBRITE_LIST_EVENT_ORDERS` | no | check for active orders |
 | `confirm_event_unpublish` | `EVENTBRITE_UNPUBLISH_EVENT` | yes | return to draft |
 | `cancel_event` | `EVENTBRITE_LIST_EVENT_ORDERS` | no | check for active orders |
@@ -133,8 +134,13 @@ rows (name, start date, status badge).
 capacity, status, url. Card: header (name, status) + keyValue (when, where/
 online, tickets, url).
 
-**get_attendees** takes `event_id` and optional `status` (`attending | not_attending | all`).
-Returns `total`, `checked_in`, `checked_in_complete`, and a message.
+**get_attendees** takes `event_id`, optional `name` and optional `status` (`attending | not_attending | all`).
+Returns `total`, `checked_in`, `checked_in_complete`, and a message. Only a named lookup
+adds `matches` (name and checked-in flag only) and `matches_complete` for the agent.
+Match first or full names ignoring case and extra whitespace across the same pages.
+Never return emails. Keep the card and totals independent of the name filter.
+Ask for clarification on multiple matches. Missing names or a truncated scan make
+the search incomplete, so an empty result cannot establish absence.
 
 **get_orders** takes `event_id` and optional `status` (`active | inactive | all`, default
 `active`). Returns `total`, `gross` (amount by currency), `gross_complete`, and a message.
@@ -142,7 +148,7 @@ Returns `total`, `checked_in`, `checked_in_complete`, and a message.
 Both tools use the first page's total and scan up to 20 pages with the same filter.
 If more pages remain, the card and message show the scanned check-ins or amount
 as a lower bound. A repeated cursor stops the scan with an error. Missing gross
-amounts make the amount unavailable. For individual records, use Eventbrite on the web.
+amounts make the amount unavailable. For individual orders, use Eventbrite on the web.
 
 **create_event**: `name`, `start`, `end`, `timezone`, `description?`,
 `online_event?` (default false), `currency?` (default `USD`), `listed?`
@@ -184,10 +190,14 @@ what they paid. To revise it, cancel and call update_ticket_class again
 with all changes. For a deletion request, offer to hide the class with
 `visibility: Hidden` and wait for the user to agree.
 
-**publish_event**: `event_id`, `event_name`. Card: event name, warning that it
-goes live publicly and attendees can buy tickets, and a confirm button labeled
-"Publish". On Eventbrite's "not ready" errors (no ticket class, no venue or
-online flag, missing description or payout setup), explain what to fix. Venue guidance includes the edit link.
+**publish_event** checks the event ID and name and requires at least one ticket class.
+Use the ticket list if the expansion is missing. A pending in-person venue is allowed.
+The draft result, event details and successful publish include the edit link while the venue is pending.
+
+**confirm_event_publish** requires the single-use draft and reviewed preview. Show the
+event name and date, the go-live and ticket availability warning and a read-only TBA warning only for
+in-person events without a venue. Recheck the target, date, tickets and TBA state
+before publishing. Explain any provider rejection and link to the editor for venue errors.
 
 **unpublish_event** and **cancel_event** take the event ID and name. Each checks all order pages
 with `status: "active"` until it finds an order, then returns refund guidance and the event
@@ -218,7 +228,7 @@ Monday-style harness. Required coverage:
 ## Done when (first pass)
 
 - `bun install && bun test` passes from `integrations/eventbrite/`.
-- `bun server.ts` starts and lists exactly the 22 tools.
+- `bun server.ts` starts and lists exactly the 23 tools.
 - README and AGENTS.md written. Changes are local commits only; nothing is pushed.
 
 ## Out of scope (first pass)
@@ -255,7 +265,7 @@ discounts, `dist/` build, Windows verification.
 9. All three account tools (`connect_account`, `connection_status`, and
    `disconnect_account`) are voice-only and omit `uiCallable`.
 10. The VoiceOS cloud agent calls the natural verb first. `create_event`,
-    `update_event`, `unpublish_event`, and `cancel_event` prepare a draft without opening a card.
+    `update_event`, `publish_event`, `unpublish_event`, and `cancel_event` prepare a draft without opening a card.
     Only the corresponding `confirm_event_*` tool opens the card and writes.
 11. Connect and disconnect send result notifications. Pending authorization keeps
     its background watcher. Event and ticket writes report success or failure
