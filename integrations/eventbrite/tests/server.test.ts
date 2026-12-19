@@ -26,8 +26,8 @@ const env = {
 const identity = { userId: "voiceos-eventbrite-test" };
 const active = { ...identity, accountId: "ca_saved" };
 const expired = "Eventbrite connection expired. Say 'connect me to Eventbrite' to reconnect.";
-const readNames = ["list_events", "find_event", "get_event", "get_attendees", "list_ticket_classes", "get_orders", "create_event", "update_event", "cancel_event", "create_ticket_class", "update_ticket_class"];
-const writeNames = ["confirm_event_create", "confirm_event_update", "confirm_ticket_create", "confirm_ticket_update", "publish_event", "unpublish_event", "confirm_event_cancel"];
+const readNames = ["list_events", "find_event", "get_event", "get_attendees", "list_ticket_classes", "get_orders", "create_event", "update_event", "unpublish_event", "cancel_event", "create_ticket_class", "update_ticket_class"];
+const writeNames = ["confirm_event_create", "confirm_event_update", "confirm_ticket_create", "confirm_ticket_update", "publish_event", "confirm_event_unpublish", "confirm_event_cancel"];
 const names = ["connect_account", "connection_status", "disconnect_account", ...readNames, ...writeNames].sort();
 let client: Client;
 let notifications: string[];
@@ -112,7 +112,7 @@ test("manifest and server tools have matching inputs and confirmations", async (
     if (tool.name.endsWith("_account") || tool.name === "connection_status") expect(tool.uiCallable).toBeUndefined();
     const readOnly = tool.name === "connection_status" || readNames.includes(tool.name);
     expect(registered.annotations?.readOnlyHint).toBe(readOnly);
-    if (tool.name === "unpublish_event") expect(registered.annotations?.destructiveHint).toBe(false);
+    if (tool.name === "confirm_event_unpublish") expect(registered.annotations?.destructiveHint).toBe(false);
     if (readOnly) {
       expect(tool.confirmation).toBeUndefined();
       continue;
@@ -758,8 +758,8 @@ const draftEvent = {
 };
 const exampleTicket = { id: "93714211", name: "General admission", quantity_total: 30 };
 
-async function prepareEvent(tool: "confirm_event_create" | "confirm_event_update" | "confirm_event_cancel", args: object, onprogress?: (value: { progress: number }) => void) {
-  const verb = { confirm_event_create: "create_event", confirm_event_update: "update_event", confirm_event_cancel: "cancel_event" }[tool];
+async function prepareEvent(tool: "confirm_event_create" | "confirm_event_update" | "confirm_event_unpublish" | "confirm_event_cancel", args: object, onprogress?: (value: { progress: number }) => void) {
+  const verb = { confirm_event_create: "create_event", confirm_event_update: "update_event", confirm_event_unpublish: "unpublish_event", confirm_event_cancel: "cancel_event" }[tool];
   const prepared = await invoke(verb, onprogress, args);
   expect(prepared.isError).toBe(false);
   expect(prepared.body._voiceos_glance).toBeUndefined();
@@ -1297,18 +1297,18 @@ test.each([
 
 const lifecycleWrites = [
   ["publish_event", "EVENTBRITE_PUBLISH_EVENT", "published", "Published"],
-  ["unpublish_event", "EVENTBRITE_UNPUBLISH_EVENT", "unpublished", "Unpublished"],
+  ["confirm_event_unpublish", "EVENTBRITE_UNPUBLISH_EVENT", "unpublished", "Unpublished"],
   ["confirm_event_cancel", "EVENTBRITE_CANCEL_EVENT", "canceled", "Canceled"],
 ] as const;
 const eventLookup = ["EVENTBRITE_GET_EVENT", { event_id: exampleEvent.id, expand: "venue,ticket_classes" }];
 
 async function lifecycleInput(tool: string, target = targetInput) {
-  if (tool !== "confirm_event_cancel") return target;
+  if (tool !== "confirm_event_cancel" && tool !== "confirm_event_unpublish") return target;
   scenario({ actionDataBySlug: {
     EVENTBRITE_GET_EVENT: { ...exampleEvent, name: { text: target.event_name } },
     EVENTBRITE_LIST_EVENT_ORDERS: wrappedPage("orders", []),
   } });
-  return prepareEvent("confirm_event_cancel", target);
+  return prepareEvent(tool, target);
 }
 
 test("publish and cancel cards show the confirmed event name and explicit warnings", () => {
@@ -1718,25 +1718,39 @@ test("ticket sales states use provider status first and otherwise use inventory 
     .toEqual(["Sold out", "On sale", "Sold out", expect.stringMatching(/^Sales start .+CST$/), "Sales ended", "On sale"]);
 });
 
-test("unpublish explains the refund route when there are orders", async () => {
+test("an unpublish preview cannot authorize cancellation or a different date", async () => {
   save();
+  const card = await lifecycleInput("confirm_event_unpublish");
+  const priorCalls = actionCalls().length;
+  expect((await invoke("confirm_event_cancel", undefined, card)).isError).toBe(true);
+  scenario({ actionData: { ...exampleEvent, start: draftEvent.start, end: draftEvent.end } });
+  expect(await invoke("confirm_event_unpublish", undefined, card)).toMatchObject({
+    isError: true, body: { message: "The event date changed. Call unpublish_event again." },
+  });
+  expect(actionCalls().slice(priorCalls)).toEqual([eventLookup]);
+});
+
+test("unpublish explains the refund route if orders arrive after preparation", async () => {
+  save();
+  const card = await lifecycleInput("confirm_event_unpublish");
   scenario({ actionDataBySlug: { ...ticketEventData,
     EVENTBRITE_UNPUBLISH_EVENT: { error: "CANNOT_UNPUBLISH", error_description: "This event cannot be unpublished." },
   } });
-  expect(await invoke("unpublish_event", undefined, targetInput)).toMatchObject({ isError: true,
+  expect(await invoke("confirm_event_unpublish", undefined, card)).toMatchObject({ isError: true,
     body: { _voiceos_glance: { blocks: [expect.anything(), { type: "keyValue", pairs: [["Status", "Has orders. Refund them, then unpublish."]] }] },
       message: `Eventbrite won't unpublish an event that has orders. Refund them on eventbrite.com, then unpublish it. ${editLink}` },
   });
 });
 
-test("prepare cancel requests active orders and blocks on any record, including on a later page", async () => {
+test.each([
+  ["cancel_event", `Refund the event’s orders on eventbrite.com before canceling. ${editLink}`],
+  ["unpublish_event", `Eventbrite won't unpublish an event that has orders. Refund them on eventbrite.com, then unpublish it. ${editLink}`],
+])("%s checks active orders and blocks before confirmation even on a later page", async (tool, message) => {
   save();
   scenario({ actionDataBySlug: { ...ticketEventData, EVENTBRITE_LIST_EVENT_ORDERS: wrappedPage("orders", [], "more") },
     orderPages: { more: wrappedPage("orders", [{ id: exampleOrder.id }]) },
   });
-  expect(await invoke("cancel_event", undefined, targetInput)).toEqual({ isError: false, body: {
-    message: `Refund the event’s orders on eventbrite.com before canceling. ${editLink}`,
-  } });
+  expect(await invoke(tool, undefined, targetInput)).toEqual({ isError: false, body: { message } });
   expect(actionCalls()).toEqual([eventLookup,
     ["EVENTBRITE_LIST_EVENT_ORDERS", { event_id: exampleEvent.id, status: "active" }],
     ["EVENTBRITE_LIST_EVENT_ORDERS", { event_id: exampleEvent.id, status: "active", continuation: "more" }],
@@ -1744,31 +1758,34 @@ test("prepare cancel requests active orders and blocks on any record, including 
   expect(notifications).toEqual([]);
 });
 
-test("prepare cancel refuses an incomplete order scan when the next cursor is missing", async () => {
+test.each(["cancel_event", "unpublish_event"])("%s refuses an incomplete order scan when the next cursor is missing", async tool => {
   save();
   scenario({ actionDataBySlug: { ...ticketEventData, EVENTBRITE_LIST_EVENT_ORDERS: {
     orders: [], pagination: { has_more_items: true },
   } } });
-  const result = await invoke("cancel_event", undefined, targetInput);
+  const result = await invoke(tool, undefined, targetInput);
   expect(result).toMatchObject({ isError: true, body: { message: "Eventbrite did not provide the next page cursor." } });
-  expect(result.body.confirm_event_cancel_arguments).toBeUndefined();
+  expect(Object.keys(result.body).some(key => key.endsWith("_arguments"))).toBe(false);
 });
 
-test("cancel requires a current single-use draft with the reviewed event and date", async () => {
+test.each([
+  ["confirm_event_cancel", "cancel_event", "EVENTBRITE_CANCEL_EVENT", "canceled"],
+  ["confirm_event_unpublish", "unpublish_event", "EVENTBRITE_UNPUBLISH_EVENT", "unpublished"],
+] as const)("%s requires a current single-use draft with the reviewed event and date", async (tool, prepare, slug, status) => {
   save();
   const now = Date.UTC(2026, 5, 1);
   const actionDataBySlug = { ...ticketEventData, EVENTBRITE_LIST_EVENT_ORDERS: wrappedPage("orders", []),
-    EVENTBRITE_CANCEL_EVENT: { canceled: true } };
+    [slug]: { [status]: true } };
   scenario({ now, actionDataBySlug });
-  const card = await prepareEvent("confirm_event_cancel", targetInput);
+  const card = await prepareEvent(tool, targetInput);
   expect(card.preview).toEqual({ event: exampleEvent.name.text, when: "Sat, Dec 5, 6:30 – 8:00 PM CST" });
-  expect(await invoke("confirm_event_cancel", undefined, { ...card, draft_id: "missing" })).toMatchObject({ isError: true, body: { message: invalidEventDraft("cancel_event") } });
+  expect(await invoke(tool, undefined, { ...card, draft_id: "missing" })).toMatchObject({ isError: true, body: { message: invalidEventDraft(prepare) } });
   scenario({ now: now + 15 * 60_000, actionDataBySlug });
-  expect(await invoke("confirm_event_cancel", undefined, card)).toMatchObject({ isError: true, body: { message: invalidEventDraft("cancel_event") } });
-  const fresh = await prepareEvent("confirm_event_cancel", targetInput);
-  expect((await invoke("confirm_event_cancel", undefined, fresh)).body.canceled).toBe(true);
-  expect((await invoke("confirm_event_cancel", undefined, fresh)).isError).toBe(true);
-  expect(actionCalls().filter(([slug]) => slug === "EVENTBRITE_CANCEL_EVENT")).toHaveLength(1);
+  expect(await invoke(tool, undefined, card)).toMatchObject({ isError: true, body: { message: invalidEventDraft(prepare) } });
+  const fresh = await prepareEvent(tool, targetInput);
+  expect((await invoke(tool, undefined, fresh)).body[status]).toBe(true);
+  expect((await invoke(tool, undefined, fresh)).isError).toBe(true);
+  expect(actionCalls().filter(([action]) => action === slug)).toHaveLength(1);
 });
 
 test("natural event verbs accept spoken times and return a confirmation before writing", async () => {

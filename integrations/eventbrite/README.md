@@ -10,7 +10,7 @@ Enter your Composio project’s `COMPOSIO_API_KEY` in VoiceOS’s Eventbrite int
 
 ## Tools
 
-VoiceOS exposes 21 tools: 15 user-facing tools and six lookup or confirmation helpers.
+VoiceOS exposes 22 tools: 15 user-facing tools and seven lookup or confirmation helpers.
 
 | VoiceOS tool | Composio action | Purpose |
 | --- | --- | --- |
@@ -32,7 +32,8 @@ VoiceOS exposes 21 tools: 15 user-facing tools and six lookup or confirmation he
 | `update_ticket_class` | `EVENTBRITE_GET_EVENT`, `EVENTBRITE_LIST_TICKET_CLASSES` | Validate and prepare the update card with each change as before → after |
 | `confirm_ticket_update` | Composio proxy | Edit a class, switch its type, or change visibility |
 | `publish_event` | `EVENTBRITE_PUBLISH_EVENT` | Publish an event for ticket sales |
-| `unpublish_event` | `EVENTBRITE_UNPUBLISH_EVENT` | Return an event without orders to draft |
+| `unpublish_event` | `EVENTBRITE_LIST_EVENT_ORDERS` | Check for orders before opening the unpublish card |
+| `confirm_event_unpublish` | `EVENTBRITE_UNPUBLISH_EVENT` | Return an event without orders to draft |
 | `cancel_event` | `EVENTBRITE_LIST_EVENT_ORDERS` | Check for orders before opening the cancel card |
 | `confirm_event_cancel` | `EVENTBRITE_CANCEL_EVENT` | Cancel an event permanently |
 | Internal organization lookup | `EVENTBRITE_LIST_USER_ORGANIZATIONS` | Resolve the organization for listing or creating events |
@@ -43,7 +44,7 @@ The server can execute only the 11 allowlisted Composio action slugs in the tabl
 
 Writes show progress and return a result on the confirmation card. Only account connection and disconnection send notifications. Event creation and updates use preparation tools to format local times for review. Ticket creation and updates each open a confirmation card directly. On create cards, edit the name and description. Other ticket rows are read-only and optional rows appear only when set. Event updates warn about capacity below sales or a live schedule change affecting ticket holders. Ticket updates show the reviewed sold count and stop if it changes. If asked to delete a ticket class, the agent offers to hide it.
 
-Create a draft, add a ticket class, and then publish. An in-person event can publish with its venue to be announced. The Publish card warns about going live and enabling ticket sales. The Cancel card warns that cancellation is irreversible. If the event has active orders, VoiceOS gives you the edit link to refund them before opening a cancel card. [Eventbrite API reference](https://www.eventbrite.com/platform/new/api)
+Create a draft, add a ticket class, and then publish. An in-person event can publish with its venue to be announced. The Publish card warns about going live and enabling ticket sales. The Cancel card warns that cancellation is irreversible. If the event has active orders, VoiceOS gives you the edit link to refund them without opening an unpublish or cancel card. [Eventbrite API reference](https://www.eventbrite.com/platform/new/api)
 
 ## Automated tests
 

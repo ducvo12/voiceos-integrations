@@ -63,5 +63,5 @@ VoiceOS runs the installed copy at `~/Library/Application Support/VoiceOS/custom
 
    Keep backups local because the config contains credentials. Preserve local `.env` files and `~/.voiceos/eventbrite-composio-user.json`. If dependencies changed, also back up and copy `package.json` and `bun.lock`, then run `bun install` in the installed folder before reopening. To roll back, quit VoiceOS and restore the backed-up files and config.
 
-4. Reopen with `env -u ELECTRON_RUN_AS_NODE open -a /Applications/VoiceOS.app`. Check that MCP `tools/list` against the installed server exposes the 19 manifest tools. Tool discovery requires no Composio key.
+4. Reopen with `env -u ELECTRON_RUN_AS_NODE open -a /Applications/VoiceOS.app`. Check that MCP `tools/list` against the installed server exposes the same tool names as the manifest, including read-only `unpublish_event` and confirmation-gated `confirm_event_unpublish`. Tool discovery requires no Composio key.
 5. Live VoiceOS checks covered connection, event list/get/create/update, and ticket list/create/update/hide and type switches. Remaining checks are orders and attendees with real data, plus Publish, Unpublish and Cancel warnings and result feedback on a disposable event.

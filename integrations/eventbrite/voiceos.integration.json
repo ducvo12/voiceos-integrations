@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "com.voiceos.generated.composio-eventbrite",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "name": "Eventbrite",
   "summary": "Connect and manage your Eventbrite account link through Composio OAuth.",
   "icon": "icon.svg",
@@ -529,8 +529,8 @@
     },
     {
       "name": "unpublish_event",
-      "title": "Unpublish Eventbrite event",
-      "description": "Unpublish an event with no orders",
+      "title": "Prepare Eventbrite unpublishing",
+      "description": "Prepare to unpublish an event",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -539,6 +539,28 @@
         },
         "required": ["event_id", "event_name"],
         "additionalProperties": false
+      }
+    },
+    {
+      "name": "confirm_event_unpublish",
+      "title": "Unpublish Eventbrite event",
+      "description": "Unpublish the event after you confirm",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "draft_id": { "type": "string", "minLength": 1 },
+          "preview": {
+            "type": "object",
+            "properties": {
+              "event": { "type": "string", "minLength": 1 },
+              "when": { "type": "string", "minLength": 1 }
+            },
+            "required": ["event", "when"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["draft_id", "preview"],
+        "additionalProperties": false
       },
       "confirmation": {
         "schemaVersion": 1,
@@ -546,7 +568,7 @@
           "type": "card",
           "title": "Unpublish Eventbrite event",
           "children": [
-            { "type": "keyValue", "rows": [{ "label": "Event", "value": "{{event_name}}" }] },
+            { "type": "keyValue", "rows": [{ "label": "Event", "value": "{{preview.event}}" }, { "label": "When", "value": "{{preview.when}}" }] },
             { "type": "text", "text": "The event goes back to draft and stops selling tickets.", "color": "warning" }
           ],
           "footer": [{ "type": "actions", "items": [

@@ -71,7 +71,8 @@ tools never do.
 | `update_ticket_class` | `EVENTBRITE_GET_EVENT`, `EVENTBRITE_LIST_TICKET_CLASSES` | no | validates target and prepares the confirmation |
 | `confirm_ticket_update` | Composio proxy | yes | edit or hide a class |
 | `publish_event` | `EVENTBRITE_PUBLISH_EVENT` | yes | high-impact warning |
-| `unpublish_event` | `EVENTBRITE_UNPUBLISH_EVENT` | yes | return to draft |
+| `unpublish_event` | `EVENTBRITE_LIST_EVENT_ORDERS` | no | check for active orders |
+| `confirm_event_unpublish` | `EVENTBRITE_UNPUBLISH_EVENT` | yes | return to draft |
 | `cancel_event` | `EVENTBRITE_LIST_EVENT_ORDERS` | no | check for active orders |
 | `confirm_event_cancel` | `EVENTBRITE_CANCEL_EVENT` | yes | high-impact, cannot be undone |
 
@@ -117,7 +118,7 @@ used to resolve `organization_id`. The server allowlists 11 Composio action slug
   INACTIVE accounts and auth errors, and route the user to reconnect, as in monday.
 - **Pagination**: paged listings such as `list_events` accept `continuation` and return `next_continuation`
   in data. If Eventbrite reports `has_more_items: true` without a continuation
-  cursor, the read fails. An incomplete order scan cannot open a cancellation card.
+  cursor, the read fails. An incomplete order scan cannot open an unpublish or cancellation card.
   The card shows the first rows and a "+N more" trailing.
 
 ### Tool details
@@ -188,13 +189,14 @@ goes live publicly and attendees can buy tickets, and a confirm button labeled
 "Publish". On Eventbrite's "not ready" errors (no ticket class, no venue or
 online flag, missing description or payout setup), explain what to fix. Venue guidance includes the edit link.
 
-**cancel_event** takes the event ID and name. It checks all order pages
+**unpublish_event** and **cancel_event** take the event ID and name. Each checks all order pages
 with `status: "active"` until it finds an order, then returns refund guidance and the event
 edit link. Otherwise it returns a single-use draft with the event name and date.
 
-**confirm_event_cancel** takes the reviewed `draft_id` and `preview`. The card shows
-the name, local date and irreversible cancellation warning. The server rechecks
-the event before canceling and gives refund guidance if new orders block it.
+**confirm_event_unpublish** and **confirm_event_cancel** take the reviewed `draft_id` and `preview`.
+Both cards show the event name and local date. Unpublish warns that ticket sales stop.
+Cancel warns that cancellation is irreversible. The server rechecks the name and date
+before writing and gives refund guidance if new orders block the action.
 
 ## Tests (offline, `bun test`)
 
@@ -216,7 +218,7 @@ Monday-style harness. Required coverage:
 ## Done when (first pass)
 
 - `bun install && bun test` passes from `integrations/eventbrite/`.
-- `bun server.ts` starts and lists exactly the 21 tools.
+- `bun server.ts` starts and lists exactly the 22 tools.
 - README and AGENTS.md written. Changes are local commits only; nothing is pushed.
 
 ## Out of scope (first pass)
@@ -229,7 +231,7 @@ discounts, `dist/` build, Windows verification.
 1. Venues: users set the venue on the Eventbrite website. `create_event` has
    no venue input. If Eventbrite returns `NO_VENUE`, the error message asks the user to add
    a venue on eventbrite.com (or mark the event online).
-2. Unpublish is allowed while the event has no orders. It returns the event to draft and stops ticket sales. If orders block unpublishing, refund them before canceling.
+2. Unpublish is allowed while the event has no orders. It returns the event to draft and stops ticket sales. If orders block unpublishing, refund them before unpublishing.
 3. Helper tools are fine: if a flow genuinely needs a small read/helper tool
    (like monday's prepare helpers), add it and list it in the README tools
    table. Don't add new Eventbrite *actions* beyond the 11 allowlisted slugs.
@@ -253,7 +255,7 @@ discounts, `dist/` build, Windows verification.
 9. All three account tools (`connect_account`, `connection_status`, and
    `disconnect_account`) are voice-only and omit `uiCallable`.
 10. The VoiceOS cloud agent calls the natural verb first. `create_event`,
-    `update_event`, and `cancel_event` prepare a draft without opening a card.
+    `update_event`, `unpublish_event`, and `cancel_event` prepare a draft without opening a card.
     Only the corresponding `confirm_event_*` tool opens the card and writes.
 11. Connect and disconnect send result notifications. Pending authorization keeps
     its background watcher. Event and ticket writes report success or failure

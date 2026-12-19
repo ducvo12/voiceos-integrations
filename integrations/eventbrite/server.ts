@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
-const server = new McpServer({ name: "composio-eventbrite", version: "1.0.2" });
+const server = new McpServer({ name: "composio-eventbrite", version: "1.0.3" });
 const toolkit = "eventbrite";
 const allowedActions = new Set([
   "EVENTBRITE_LIST_ORGANIZATION_EVENTS",
@@ -1138,6 +1138,7 @@ type EventChanges = { name?: string; description?: string; capacity?: number; st
 type PreservedTimes = Partial<Record<"start" | "end", { utc: string; timezone?: string }>>;
 type UpdateRequest = Omit<z.infer<typeof prepareUpdateEventSchema>, "replaces_draft_id" | "start_fresh">;
 type EventDraft =
+  | { kind: "unpublish"; event_id: string; event_name: string }
   | { kind: "cancel"; event_id: string; event_name: string }
   | { kind: "create"; organizationId: string; start: EventTime; end: EventTime; online_event: boolean; currency: string; listed: boolean }
   | { kind: "update"; event_id: string; event_name: string; changes: EventChanges; timeFields: string[];
@@ -1149,7 +1150,7 @@ type StoredDraft = EventDraft & { preview: Record<string, string>; created: numb
 
 const eventDrafts = new Map<string, StoredDraft>();
 const draftTools: Record<EventDraft["kind"], string> = {
-  cancel: "cancel_event", create: "create_event", update: "update_event",
+  unpublish: "unpublish_event", cancel: "cancel_event", create: "create_event", update: "update_event",
   ticket_create: "create_ticket_class", ticket_update: "update_ticket_class",
 };
 function eventDraftError(kind: EventDraft["kind"]) {
@@ -1696,11 +1697,12 @@ const publishRequirements: [RegExp, string, string][] = [
 
 type StatusAction = "publish" | "unpublish" | "cancel";
 
-function refundInstruction(id: string) {
+function refundInstruction(id: string, action: "cancel" | "unpublish") {
+  if (action === "unpublish") return `Eventbrite won't unpublish an event that has orders. Refund them on eventbrite.com, then unpublish it. ${eventEditLink(id)}`;
   return `Refund the event’s orders on eventbrite.com before canceling. ${eventEditLink(id)}`;
 }
 
-async function prepareCancelEvent(target: z.infer<typeof eventTargetSchema>) {
+async function prepareEventStatus(target: z.infer<typeof eventTargetSchema>, action: "cancel" | "unpublish") {
   const event = await requireMatchingEvent(target.event_id, target.event_name);
   const seen = new Set<string>();
   let continuation: string | null = null;
@@ -1708,14 +1710,14 @@ async function prepareCancelEvent(target: z.infer<typeof eventTargetSchema>) {
     const page = readPage(await executeAction("EVENTBRITE_LIST_EVENT_ORDERS", {
       event_id: target.event_id, status: "active", ...(continuation && { continuation }),
     }), "orders", z.object({}));
-    if (page.records.length) return { message: refundInstruction(event.id) };
+    if (page.records.length) return { message: refundInstruction(event.id, action) };
     continuation = page.next_continuation;
     if (continuation && seen.has(continuation)) throw new Error("Eventbrite repeated an order page.");
     if (continuation) seen.add(continuation);
   } while (continuation);
   const when = eventWhen(event.start, event.end);
-  if (!when) throw new Error("Eventbrite did not provide the event date. Check the event before canceling.");
-  return { confirm_event_cancel_arguments: saveEventDraft({ kind: "cancel", ...target }, { event: event.name?.text || target.event_name, when }) };
+  if (!when) throw new Error("Eventbrite did not provide the event date. Check the event before continuing.");
+  return { [`confirm_event_${action}_arguments`]: saveEventDraft({ kind: action, ...target }, { event: event.name?.text || target.event_name, when }) };
 }
 
 function eventRejection(action: StatusAction, error: unknown, id: string) {
@@ -1723,9 +1725,6 @@ function eventRejection(action: StatusAction, error: unknown, id: string) {
   // The SDK message may be generic while its cause holds the Eventbrite response.
   const cause = error.cause as { message?: string; error?: unknown; errors?: unknown } | null;
   const detail = [error.message, cause?.message, JSON.stringify(cause?.error), JSON.stringify(cause?.errors)].join(" ");
-  if (action === "unpublish" && /\bCANNOT_UNPUBLISH\b/.test(detail)) {
-    return new CardError(`Eventbrite won't unpublish an event that has orders. Refund them on eventbrite.com, then unpublish it. ${eventEditLink(id)}`, "Has orders. Refund them, then unpublish.");
-  }
   if (action === "publish") {
     const matched = publishRequirements.filter(([pattern]) => pattern.test(detail));
     if (matched.length) {
@@ -1733,8 +1732,9 @@ function eventRejection(action: StatusAction, error: unknown, id: string) {
       if (guidance.some(line => line.includes("venue"))) guidance.push(eventEditLink(id));
       return new CardError(guidance.join(" "), matched[0][2]);
     }
-  } else if (/\b(?:pending|completed|existing|active) (?:orders|sales)\b|\bhas (?:orders|sold tickets)\b|\borders? (?:have|has) been placed\b|\b(?:orders|sales) (?:must be|are) refunded\b/i.test(detail)) {
-    return new CardError(action === "unpublish" ? `This event has orders and cannot be unpublished. Cancel it instead. ${refundInstruction(id)}` : refundInstruction(id), "Has orders. Refund first, then cancel.");
+  } else if ((action === "unpublish" && /\bCANNOT_UNPUBLISH\b/.test(detail)) ||
+      /\b(?:pending|completed|existing|active) (?:orders|sales)\b|\bhas (?:orders|sold tickets)\b|\borders? (?:have|has) been placed\b|\b(?:orders|sales) (?:must be|are) refunded\b/i.test(detail)) {
+    return new CardError(refundInstruction(id, action), action === "unpublish" ? "Has orders. Refund them, then unpublish." : "Has orders. Refund first, then cancel.");
   }
   return error;
 }
@@ -1742,7 +1742,7 @@ function eventRejection(action: StatusAction, error: unknown, id: string) {
 async function changeEventStatus({ event_id, event_name }: z.infer<typeof eventTargetSchema>, action: StatusAction, reviewedWhen?: string): Promise<ToolOutput> {
   const event = await requireMatchingEvent(event_id, event_name);
   const name = event.name?.text || event_name;
-  if (reviewedWhen && reviewedWhen !== eventWhen(event.start, event.end)) throw new Error("The event date changed. Call cancel_event again.");
+  if (reviewedWhen && reviewedWhen !== eventWhen(event.start, event.end)) throw new Error(`The event date changed. Call ${action}_event again.`);
   const [status, slug, label] = {
     publish: ["published", "EVENTBRITE_PUBLISH_EVENT", "Published"],
     unpublish: ["unpublished", "EVENTBRITE_UNPUBLISH_EVENT", "Unpublished"],
@@ -1770,24 +1770,36 @@ server.registerTool("publish_event", {
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 }, (input, extra) => withFeedback("Publish Eventbrite event", "write", extra, () => changeEventStatus(input, "publish")));
 
+const confirmStatusSchema = z.object({ draft_id: requiredText, preview: z.object({ event: z.string().min(1), when: z.string().min(1) }).strict() }).strict();
+
 server.registerTool("unpublish_event", {
-  title: "Unpublish Eventbrite event",
-  description: "Undo an accidental publish. Use find_event to identify the event. Unpublishing returns it to draft and stops ticket sales.",
+  title: "Prepare Eventbrite unpublishing",
+  description: "Unpublishing returns an event to draft and stops ticket sales. Use find_event to identify the event, then check orders here. If there are active orders, give the refund instructions. Otherwise pass confirm_event_unpublish_arguments unchanged to confirm_event_unpublish to show the confirmation card.",
   inputSchema: eventTargetSchema,
+  annotations: { readOnlyHint: true, openWorldHint: true },
+}, input => prepareOutput(() => prepareEventStatus(input, "unpublish")));
+
+server.registerTool("confirm_event_unpublish", {
+  title: "Unpublish Eventbrite event",
+  description: "Only call with the arguments returned by unpublish_event.",
+  inputSchema: confirmStatusSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-}, (input, extra) => withFeedback("Unpublish Eventbrite event", "write", extra, () => changeEventStatus(input, "unpublish")));
+}, (input, extra) => withFeedback("Unpublish Eventbrite event", "write", extra, () => {
+  const draft = takeEventDraft(input.draft_id, "unpublish", input.preview);
+  return changeEventStatus(draft, "unpublish", draft.preview.when);
+}));
 
 server.registerTool("cancel_event", {
   title: "Prepare Eventbrite cancellation",
   description: "When asked to cancel, use find_event to identify the event and check its orders here first. If there are active orders, give the refund instructions. Otherwise use confirm_event_cancel_arguments. Then call confirm_event_cancel with the returned arguments unchanged; that shows the confirmation card.",
   inputSchema: eventTargetSchema,
   annotations: { readOnlyHint: true, openWorldHint: true },
-}, input => prepareOutput(() => prepareCancelEvent(input)));
+}, input => prepareOutput(() => prepareEventStatus(input, "cancel")));
 
 server.registerTool("confirm_event_cancel", {
   title: "Cancel Eventbrite event",
   description: "Only call with the arguments returned by cancel_event.",
-  inputSchema: z.object({ draft_id: requiredText, preview: z.object({ event: z.string().min(1), when: z.string().min(1) }).strict() }).strict(),
+  inputSchema: confirmStatusSchema,
   annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
 }, (input, extra) => withFeedback("Cancel Eventbrite event", "write", extra, () => {
   const draft = takeEventDraft(input.draft_id, "cancel", input.preview);

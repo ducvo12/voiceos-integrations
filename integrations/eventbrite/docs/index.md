@@ -49,7 +49,7 @@ create a draft, add a ticket class, then publish.
 | "Hide general admission" | `update_ticket_class` → `confirm_ticket_update` | each requested change as before → after |
 | "Move it to 7 pm" / "Rename it to Holiday Printmaking" | `update_event` → `confirm_event_update` | lists only the requested changes |
 | "Publish the printmaking workshop" | `publish_event` | warning |
-| "Undo that publish" | `unpublish_event` | stops sales and returns the event to draft |
+| "Undo that publish" | `unpublish_event` → `confirm_event_unpublish` | stops sales and returns the event to draft |
 | "Cancel the printmaking workshop" | `cancel_event` → `confirm_event_cancel` | strong warning |
 
 Notes:
@@ -66,8 +66,8 @@ Notes:
 - **Venues** are set on eventbrite.com. You can publish with the venue to be announced and add it later using the edit link in the draft result.
 - **Listed and online** settings on an existing event change by voice only.
   The update card shows the requested settings and warns if a live time change affects ticket holders or capacity falls below tickets sold. Capacity must be at least 1.
-- **Unpublishing** returns an event without orders to draft. If it has orders,
-  refund them on eventbrite.com before asking to cancel.
+- **Unpublishing** returns an event without orders to draft. If it has active orders,
+  VoiceOS gives you the event edit link and refund instructions instead of opening the confirmation card.
 - **Multiple organizations**: if your account has several, the agent asks which
   one to use and remembers the choice until you disconnect. Say “use the other org” to switch.
 
@@ -86,7 +86,7 @@ Every action that changes something shows a card first. Reads never do.
   and description. Other rows are read-only and optional rows appear when set.
   On update, review only the requested changes. Cancel and ask again to revise
   either card. If another ticket sells before an update, review the new count and confirm again. If you ask to delete a class, the agent offers to hide it.
-- Update, ticket, publish, and cancel cards show the event name. Before
+- Update, ticket, publish, unpublish, and cancel cards show the event name. Before
   acting, the server checks that the event ID still has that name and stops
   if it doesn't. This guards against acting on the wrong event.
 - Publish warns that the event goes live and tickets go on sale. Cancel warns
