@@ -103,6 +103,7 @@ VoiceOS shows progress during a write and the result on the card. Only connectin
 | "Eventbrite connection expired…" | Say "connect me to Eventbrite". Composio refreshes tokens on its own, so this means the access was revoked or expired for good. |
 | "Finish authorizing Eventbrite in your browser…" | Complete the Eventbrite sign-in page, then ask for the connection status. |
 | "Add at least one ticket class before publishing." | Add a ticket class, then publish again. |
+| "Complete tax settings before publishing." | Open **Edit on Eventbrite**, complete the event’s tax settings, then ask VoiceOS to publish again. |
 | "Add a venue on eventbrite.com or mark the event online…" | Set the venue on the website, or say "make it an online event". |
 | "Refund the event's orders on eventbrite.com before canceling." | Eventbrite won't cancel an event that has orders. Refund them on the website first. |
 | "The Eventbrite event no longer matches the confirmed name…" | The event was renamed or the agent picked the wrong one. Ask it to list your events again. |

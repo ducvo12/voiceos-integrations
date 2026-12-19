@@ -291,7 +291,7 @@ async function notifyWrite(message: string) {
 }
 
 class CardError extends Error {
-  constructor(message: string, readonly cardStatus: string) {
+  constructor(message: string, readonly cardStatus: string, readonly editUrl?: string) {
     super(message);
   }
 }
@@ -306,7 +306,9 @@ async function withFeedback(title: string, mode: "read" | "write" | "account", e
     const status = error instanceof CardError ? error.cardStatus
       : message === reconnectMessage ? "Reconnect your Eventbrite account."
       : message.split(/(?<=\.)\s+/).find(sentence => sentence.length <= statusLimit) ?? message;
-    output = { data: { error: message, message }, blocks: statusGlance("Eventbrite error", status) };
+    const blocks = statusGlance("Eventbrite error", status);
+    if (error instanceof CardError && error.editUrl) blocks.push(...eventLinks(undefined, error.editUrl));
+    output = { data: { error: message, message }, blocks };
     isError = true;
   }
   if (mode !== "read") {
@@ -1723,13 +1725,15 @@ server.registerTool("confirm_ticket_update", {
   annotations: { readOnlyHint: false, openWorldHint: true },
 }, (input, extra) => withFeedback("Update Eventbrite ticket class", "write", extra, () => updateTicketClass(input)));
 
-const publishRequirements: [RegExp, string, string][] = [
+const publishRequirements: [pattern: RegExp, message: string, status: string, link?: "edit"][] = [
+  [/\bEVENT_TAX_SETTINGS_MISSING\b/i,
+    "Complete your tax settings on Eventbrite before publishing paid tickets.", "Complete tax settings before publishing.", "edit"],
   [/(?:payout|checkout)[^.]{0,80}(?:not[ _](?:set[ _]?up|configured|enabled)|missing|required|incomplete)|(?:set up|configure|complete)[^.]*(?:payout|checkout)/i,
     "Eventbrite can't publish paid tickets until payouts are set up for this organization on eventbrite.com.", "Set up payouts before publishing."],
   [/\b(?:NO_TICKETS?|NO_TICKET_CLASS(?:ES)?|TICKET_CLASS_REQUIRED)\b|\b(?:no|missing|at least one) ticket\b|\bticket[ _]class(?:es)?\W+(?:this field )?(?:is )?(?:required|missing)\b/i,
     "Add at least one ticket class before publishing.", "Add a ticket class before publishing."],
   [/\b(?:NO_VENUE|VENUE_REQUIRED)\b|\b(?:no|missing) (?:event )?venue\b|\bvenue(?:_id)?\W+(?:this field )?(?:is )?(?:required|missing)\b|\b(?:must|required to) (?:have|specify|provide) a venue\b/i,
-    "Add a venue on eventbrite.com or mark the event online before publishing.", "Add a venue or mark the event online."],
+    "Add a venue on eventbrite.com or mark the event online before publishing.", "Add a venue or mark the event online.", "edit"],
   [/\b(?:NO_DESCRIPTION|DESCRIPTION_REQUIRED)\b|\b(?:no|missing|needs?|must have) (?:an? )?(?:event )?description\b|\bdescription\W+(?:this field )?(?:is )?(?:required|missing)\b/i,
     "Add an event description before publishing.", "Add an event description before publishing."],
 ];
@@ -1785,8 +1789,9 @@ function eventRejection(action: StatusAction, error: unknown, id: string) {
     const matched = publishRequirements.filter(([pattern]) => pattern.test(detail));
     if (matched.length) {
       const guidance = matched.map(([, message]) => message);
-      if (guidance.some(line => line.includes("venue"))) guidance.push(eventEditLink(id));
-      return new CardError(guidance.join(" "), matched[0][2]);
+      const editUrl = matched.some(requirement => requirement[3] === "edit") ? eventEditLink(id) : undefined;
+      if (editUrl) guidance.push(editUrl);
+      return new CardError(guidance.join(" "), matched[0][2], editUrl);
     }
   } else if ((action === "unpublish" && /\bCANNOT_UNPUBLISH\b/.test(detail)) ||
       /\b(?:pending|completed|existing|active) (?:orders|sales)\b|\bhas (?:orders|sold tickets)\b|\borders? (?:have|has) been placed\b|\b(?:orders|sales) (?:must be|are) refunded\b/i.test(detail)) {

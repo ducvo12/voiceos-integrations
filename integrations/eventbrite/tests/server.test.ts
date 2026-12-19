@@ -1482,6 +1482,27 @@ test.each([
   expect(notifications).toEqual([]);
 });
 
+test("missing tax settings on publish gives paid-ticket guidance and a clickable event editor", async () => {
+  save();
+  const card = await lifecycleInput("confirm_event_publish");
+  scenario({
+    actionDataBySlug: { EVENTBRITE_GET_EVENT: exampleEvent },
+    actionHttpStatusBySlug: { EVENTBRITE_PUBLISH_EVENT: 400 },
+    actionHttpError: {
+      error: "Failed to publish event. Status code 400. Error: There are errors with your arguments: event.tax_settings - EVENT_TAX_SETTINGS_MISSING",
+    },
+  });
+  expect(await invoke("confirm_event_publish", undefined, card)).toMatchObject({ isError: true, body: {
+    message: `Complete your tax settings on Eventbrite before publishing paid tickets. ${editLink}`,
+    _voiceos_glance: { blocks: [
+      { type: "header" },
+      { type: "keyValue", pairs: [["Status", "Complete tax settings before publishing."]] },
+      { type: "widget", label: "Edit on Eventbrite", data: { url: editLink } },
+    ] },
+  } });
+  expect(actionCalls()).toEqual([eventLookup, eventLookup, ["EVENTBRITE_PUBLISH_EVENT", { event_id: exampleEvent.id }]]);
+});
+
 test("publish_event reports multiple missing fields from Eventbrite validation details", async () => {
   save();
   const card = await lifecycleInput("confirm_event_publish");
