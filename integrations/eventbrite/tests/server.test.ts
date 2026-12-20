@@ -507,25 +507,26 @@ test("get_attendees returns only registration and check-in counts across pages",
   scenario({ actionData: wrappedPage("attendees", attendees, "attendee-next", 24),
     attendeePages: { "attendee-next": wrappedPage("attendees", [exampleAttendee]) },
   });
-  const { isError, body } = await invoke("get_attendees", undefined, { event_id: exampleEvent.id, status: "not_attending" });
+  const { isError, body } = await invoke("get_attendees", undefined, { ...targetInput, status: "not_attending" });
   expect(isError).toBe(false);
   expect(body).toEqual({
     total: 24, checked_in: 4, checked_in_complete: true, message: "24 attendees in total; 4 checked in.",
-    _voiceos_glance: { blocks: [{ type: "header", title: "Eventbrite attendees" }, { type: "stats", items: [
+    _voiceos_glance: { blocks: [{ type: "header", title: "Printmaking workshop · Attendees" }, { type: "stats", items: [
       { label: "Total attendees", value: "24" }, { label: "Checked in", value: "4" },
     ] }] },
   });
   for (const detail of [exampleAttendee.profile.name, exampleAttendee.profile.email, exampleAttendee.order_id]) {
     expect(JSON.stringify(body)).not.toContain(detail);
   }
-  scenario({ actionData: wrappedPage("attendees", []) });
+  scenario({ actionData: wrappedPage("attendees", []), actionDataBySlug: { EVENTBRITE_GET_EVENT: exampleEvent } });
   const singlePage = await invoke("get_attendees", undefined, { event_id: exampleEvent.id, status: "all" });
   expect(singlePage).toMatchObject({ isError: false, body: { total: 0, checked_in: 0, checked_in_complete: true } });
+  expect(singlePage.body._voiceos_glance.blocks[0].title).toBe("Printmaking workshop · Attendees");
   expect(singlePage.body._voiceos_glance.blocks[1].items).toContainEqual(expect.objectContaining({ label: "Checked in" }));
   expect(actionCalls()).toEqual([
     ["EVENTBRITE_LIST_EVENT_ATTENDEES", { event_id: exampleEvent.id, status: "not_attending" }],
     ["EVENTBRITE_LIST_EVENT_ATTENDEES", { event_id: exampleEvent.id, status: "not_attending", continuation: "attendee-next" }],
-    ["EVENTBRITE_LIST_EVENT_ATTENDEES", { event_id: exampleEvent.id }],
+    ["EVENTBRITE_LIST_EVENT_ATTENDEES", { event_id: exampleEvent.id }], eventLookup,
   ]);
 });
 
@@ -544,7 +545,7 @@ test("named attendee lookup searches later pages and keeps identities off the ca
   ], "next", 3), attendeePages: { next: wrappedPage("attendees", [
     { ...exampleAttendee, profile: { first_name: "Jamie", last_name: "Kim" }, checked_in: false },
   ]) } });
-  const lookup = async (name: string) => (await invoke("get_attendees", undefined, { event_id: exampleEvent.id, name })).body;
+  const lookup = async (name: string) => (await invoke("get_attendees", undefined, { ...targetInput, name })).body;
   const body = await lookup(" jamie ");
   expect(body).toMatchObject({ total: 3, checked_in: 2, matches_complete: true, matches: [
     { name: "Jamie Park", checked_in: true }, { name: "Jamie Kim", checked_in: false },
@@ -730,7 +731,7 @@ test("an absent first-page object_count stays unavailable across pages", async (
   scenario({ actionData: { attendees: [exampleAttendee], pagination: { has_more_items: true, continuation: "more" } },
     attendeePages: { more: wrappedPage("attendees", []) },
   });
-  const attendees = await invoke("get_attendees", undefined, { event_id: exampleEvent.id });
+  const attendees = await invoke("get_attendees", undefined, targetInput);
   expect(attendees.body).toMatchObject({ total: null, checked_in_complete: true, message: "Attendee total unavailable; 1 checked in." });
 });
 
@@ -747,7 +748,7 @@ test.each(aggregateScans)("%s caps its scan and marks only unfinished totals as 
     ]));
     scenario({ actionData: wrappedPage(key, [row], "2", 99), [pagesKey]: pages });
     const start = actionCalls().length;
-    const result = await invoke(tool, undefined, { event_id: exampleEvent.id, ...(tool === "get_attendees" && { name: "Alex" }) });
+    const result = await invoke(tool, undefined, { event_id: exampleEvent.id, ...(tool === "get_attendees" && { name: "Alex", event_name: targetInput.event_name }) });
     if (tool === "get_attendees") expect(result.body).toMatchObject({ matches: [], matches_complete: !more });
     expect(actionCalls().length - start).toBe(20);
     expect(result).toMatchObject({ isError: false, body: { total: 99, [flag]: !more } });
@@ -1359,6 +1360,7 @@ test("publish warns only for in-person TBA, requires the reviewed warning and li
   expect(actionCalls()).toEqual([eventLookup]);
   const { body } = await invoke("confirm_event_publish", undefined, card);
   expect(body).toMatchObject({ published: true, edit_url: editLink, message: expect.stringContaining(editLink) });
+  expect(body._voiceos_glance.blocks[1].pairs).toEqual([["Status", "Published"], ["Where", "To be announced"]]);
   expect(body._voiceos_glance.blocks[2]).toMatchObject({ label: "Edit on Eventbrite", data: { url: editLink } });
   scenario({ actionData: { ...event, online_event: true } });
   expect((await prepareEvent("confirm_event_publish", targetInput)).preview.venue_warning).toBeUndefined();
@@ -1495,8 +1497,8 @@ test("missing tax settings on publish gives paid-ticket guidance and a clickable
   expect(await invoke("confirm_event_publish", undefined, card)).toMatchObject({ isError: true, body: {
     message: `Complete your tax settings on Eventbrite before publishing paid tickets. ${editLink}`,
     _voiceos_glance: { blocks: [
-      { type: "header" },
-      { type: "keyValue", pairs: [["Status", "Complete tax settings before publishing."]] },
+      { type: "header", title: "Can't publish Printmaking workshop" },
+      { type: "list", rows: [{ title: "Complete tax settings before publishing." }] },
       { type: "widget", label: "Edit on Eventbrite", data: { url: editLink } },
     ] },
   } });
@@ -1837,7 +1839,7 @@ test("unpublish explains the refund route if orders arrive after preparation", a
     EVENTBRITE_UNPUBLISH_EVENT: { error: "CANNOT_UNPUBLISH", error_description: "This event cannot be unpublished." },
   } });
   expect(await invoke("confirm_event_unpublish", undefined, card)).toMatchObject({ isError: true,
-    body: { _voiceos_glance: { blocks: [expect.anything(), { type: "keyValue", pairs: [["Status", "Has orders. Refund them, then unpublish."]] }] },
+    body: { _voiceos_glance: { blocks: [{ type: "header", title: "Can't unpublish Printmaking workshop" }, { type: "list", rows: [{ title: "Has orders. Refund them, then unpublish." }] }] },
       message: `Eventbrite won't unpublish an event that has orders. Refund them on eventbrite.com, then unpublish it. ${editLink}` },
   });
 });

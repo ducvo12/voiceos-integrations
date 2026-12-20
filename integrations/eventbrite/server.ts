@@ -296,7 +296,8 @@ class CardError extends Error {
   }
 }
 
-async function withFeedback(title: string, mode: "read" | "write" | "account", extra: ProgressContext, run: () => Promise<ToolOutput>) {
+async function withFeedback(title: string, mode: "read" | "write" | "account", extra: ProgressContext, run: () => Promise<ToolOutput>,
+  failedAction = title[0].toLowerCase() + title.slice(1)) {
   if (mode !== "read") await progress(extra, `${title}…`, 0);
   let output: ToolOutput;
   let isError = false;
@@ -306,7 +307,7 @@ async function withFeedback(title: string, mode: "read" | "write" | "account", e
     const status = error instanceof CardError ? error.cardStatus
       : message === reconnectMessage ? "Reconnect your Eventbrite account."
       : message.split(/(?<=\.)\s+/).find(sentence => sentence.length <= statusLimit) ?? message;
-    const blocks = statusGlance("Eventbrite error", status);
+    const blocks = pageGlance(cardTitle(`Can't ${failedAction}`), 1, [{ title: fit(cardText(status), 60) }]);
     if (error instanceof CardError && error.editUrl) blocks.push(...eventLinks(undefined, error.editUrl));
     output = { data: { error: message, message }, blocks };
     isError = true;
@@ -498,6 +499,7 @@ const findEventSchema = z.object({
   change_organization: z.boolean().optional(),
 }).strict();
 const attendeesSchema = eventIdSchema.extend({
+  event_name: z.string().trim().min(1).optional(),
   name: z.string().trim().min(1).optional(),
   status: z.enum(["attending", "not_attending", "all"]).optional(),
 });
@@ -814,10 +816,11 @@ function findAttendees(records: z.infer<typeof attendeeSchema>[], query: string,
   return { matches, matches_complete: complete };
 }
 
-async function getAttendees({ event_id, status, name }: z.infer<typeof attendeesSchema>): Promise<ToolOutput> {
+async function getAttendees({ event_id, event_name, status, name }: z.infer<typeof attendeesSchema>): Promise<ToolOutput> {
   const { total, records, complete } = await readAggregatePages("EVENTBRITE_LIST_EVENT_ATTENDEES", {
     event_id, ...(status && status !== "all" ? { status } : {}),
   }, "attendees", attendeeSchema);
+  const eventName = event_name ?? (await fetchEvent(event_id)).name?.text;
   const checkedIn = records.filter(attendee => attendee.checked_in).length;
   const registrationCount = total === null ? "Attendee total unavailable" : `${total} ${total === 1 ? "attendee" : "attendees"} in total`;
   const message = `${registrationCount}; ${complete ? "" : "at least "}${checkedIn} checked in.`;
@@ -825,7 +828,7 @@ async function getAttendees({ event_id, status, name }: z.infer<typeof attendees
     data: { total, checked_in: checkedIn, checked_in_complete: complete, message,
       ...(name && findAttendees(records, name, complete)) },
     blocks: [
-      { type: "header", title: "Eventbrite attendees" },
+      { type: "header", title: `${fit(cardText(eventName || "Untitled event"), 48)} · Attendees` },
       { type: "stats", items: [
         { label: "Total attendees", value: String(total ?? "Unavailable") },
         { label: "Checked in", value: complete ? String(checkedIn) : `≥ ${checkedIn}` },
@@ -990,17 +993,19 @@ server.registerTool("get_event", {
 
 server.registerTool("get_attendees", {
   title: "Get Eventbrite attendees",
-  description: "For 'Did Sarah check in?' or 'Is Sarah registered?', pass the person's first or full name in name. Answer by voice using matches. Ask for clarification for multiple matches. If matches_complete is false, explain the search was incomplete and never conclude someone is absent. For attendance totals omit name. Never display names or list attendees. Always get fresh data. Use find_event to resolve named events.",
+  description: "For 'Did Sarah check in?' or 'Is Sarah registered?', pass the person's first or full name in name. Answer by voice using matches. Ask for clarification for multiple matches. If matches_complete is false, explain the search was incomplete and never conclude someone is absent. For attendance totals omit name. Never display names or list attendees. Always get fresh data. Pass event_id and event_name from find_event.",
   inputSchema: attendeesSchema,
   annotations: { readOnlyHint: true, openWorldHint: true },
-}, (input, extra) => withFeedback("Get Eventbrite attendees", "read", extra, () => getAttendees(input)));
+}, (input, extra) => withFeedback("Get Eventbrite attendees", "read", extra, () => getAttendees(input),
+  input.event_name ? `get attendees for ${input.event_name}` : undefined));
 
 server.registerTool("list_ticket_classes", {
   title: "List Eventbrite ticket classes",
   description: "Read ticket classes for questions like what tickets are available or how many VIP tickets are left. Call find_event to find the event_id and event_name. Returns ticket class IDs and names for update_ticket_class.",
   inputSchema: eventTargetSchema,
   annotations: { readOnlyHint: true, openWorldHint: true },
-}, (input, extra) => withFeedback("List Eventbrite ticket classes", "read", extra, () => listTicketClasses(input)));
+}, (input, extra) => withFeedback("List Eventbrite ticket classes", "read", extra, () => listTicketClasses(input),
+  `list tickets for ${input.event_name}`));
 
 server.registerTool("get_orders", {
   title: "Get Eventbrite orders",
@@ -1681,7 +1686,8 @@ server.registerTool("confirm_event_create", {
   description: "Only call with the arguments returned by create_event.",
   inputSchema: createEventSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-}, (input, extra) => withFeedback("Create Eventbrite draft", "write", extra, () => createEvent(input)));
+}, (input, extra) => withFeedback("Create Eventbrite draft", "write", extra, () => createEvent(input),
+  `create ${input.name}`));
 
 server.registerTool("update_event", {
   title: "Prepare Eventbrite event update",
@@ -1695,7 +1701,8 @@ server.registerTool("confirm_event_update", {
   description: "Only call with the arguments returned by update_event.",
   inputSchema: updateEventSchema,
   annotations: { readOnlyHint: false, openWorldHint: true },
-}, (input, extra) => withFeedback("Update Eventbrite event", "write", extra, () => updateEvent(input)));
+}, (input, extra) => withFeedback("Update Eventbrite event", "write", extra, () => updateEvent(input),
+  input.preview.event ? `update ${input.preview.event}` : undefined));
 
 server.registerTool("create_ticket_class", {
   title: "Prepare Eventbrite ticket class",
@@ -1709,7 +1716,8 @@ server.registerTool("confirm_ticket_create", {
   description: "Only call with the arguments returned by create_ticket_class.",
   inputSchema: confirmTicketCreateSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-}, (input, extra) => withFeedback("Create Eventbrite ticket class", "write", extra, () => createTicketClass(input)));
+}, (input, extra) => withFeedback("Create Eventbrite ticket class", "write", extra, () => createTicketClass(input),
+  input.preview.event ? `create tickets for ${input.preview.event}` : undefined));
 
 server.registerTool("update_ticket_class", {
   title: "Prepare Eventbrite ticket class update",
@@ -1723,7 +1731,8 @@ server.registerTool("confirm_ticket_update", {
   description: "Only call with the arguments returned by update_ticket_class.",
   inputSchema: confirmTicketUpdateSchema,
   annotations: { readOnlyHint: false, openWorldHint: true },
-}, (input, extra) => withFeedback("Update Eventbrite ticket class", "write", extra, () => updateTicketClass(input)));
+}, (input, extra) => withFeedback("Update Eventbrite ticket class", "write", extra, () => updateTicketClass(input),
+  input.preview.event ? `update tickets for ${input.preview.event}` : undefined));
 
 const publishRequirements: [pattern: RegExp, message: string, status: string, link?: "edit"][] = [
   [/\bEVENT_TAX_SETTINGS_MISSING\b/i,
@@ -1825,7 +1834,14 @@ async function changeEventStatus({ event_id, event_name, kind: action, preview }
     : `Eventbrite accepted the request to ${action} ${name}. Check the event status before retrying.`;
   return {
     data: { event_id, event_name: name, [status]: confirmed, response: payload, edit_url, message },
-    blocks: [...statusGlance(cardTitle(name), confirmed ? label : "Request accepted. Check the event status."), ...eventLinks(undefined, edit_url)],
+    blocks: [
+      { type: "header", title: cardTitle(name) },
+      { type: "keyValue", pairs: [
+        ["Status", confirmed ? label : "Request accepted. Check the event status."],
+        ...(edit_url ? [["Where", "To be announced"]] : []),
+      ] },
+      ...eventLinks(undefined, edit_url),
+    ],
   };
 }
 
@@ -1844,7 +1860,7 @@ server.registerTool("confirm_event_publish", {
   inputSchema: confirmStatusSchema.extend({ preview: confirmStatusSchema.shape.preview.extend({ venue_warning: z.string().min(1).optional() }) }),
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 }, (input, extra) => withFeedback("Publish Eventbrite event", "write", extra, () =>
-  changeEventStatus(takeEventDraft(input.draft_id, "publish", input.preview))));
+  changeEventStatus(takeEventDraft(input.draft_id, "publish", input.preview)), `publish ${input.preview.event}`));
 
 server.registerTool("unpublish_event", {
   title: "Prepare Eventbrite unpublishing",
@@ -1858,10 +1874,8 @@ server.registerTool("confirm_event_unpublish", {
   description: "Only call with the arguments returned by unpublish_event.",
   inputSchema: confirmStatusSchema,
   annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
-}, (input, extra) => withFeedback("Unpublish Eventbrite event", "write", extra, () => {
-  const draft = takeEventDraft(input.draft_id, "unpublish", input.preview);
-  return changeEventStatus(draft);
-}));
+}, (input, extra) => withFeedback("Unpublish Eventbrite event", "write", extra, () =>
+  changeEventStatus(takeEventDraft(input.draft_id, "unpublish", input.preview)), `unpublish ${input.preview.event}`));
 
 server.registerTool("cancel_event", {
   title: "Prepare Eventbrite cancellation",
@@ -1875,9 +1889,7 @@ server.registerTool("confirm_event_cancel", {
   description: "Only call with the arguments returned by cancel_event.",
   inputSchema: confirmStatusSchema,
   annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
-}, (input, extra) => withFeedback("Cancel Eventbrite event", "write", extra, () => {
-  const draft = takeEventDraft(input.draft_id, "cancel", input.preview);
-  return changeEventStatus(draft);
-}));
+}, (input, extra) => withFeedback("Cancel Eventbrite event", "write", extra, () =>
+  changeEventStatus(takeEventDraft(input.draft_id, "cancel", input.preview)), `cancel ${input.preview.event}`));
 
 await server.connect(new StdioServerTransport());

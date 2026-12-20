@@ -129,6 +129,7 @@
         "type": "object",
         "properties": {
           "event_id": { "type": "string", "minLength": 1 },
+          "event_name": { "type": "string", "minLength": 1 },
           "name": { "type": "string", "minLength": 1 },
           "status": { "type": "string", "enum": ["attending", "not_attending", "all"] }
         },
@@ -222,7 +223,7 @@
               "gap": "md",
               "children": [
                 { "type": "textField", "bind": "{{name}}", "label": "Name", "required": true },
-                { "type": "textField", "bind": "{{description}}", "label": "Description", "multiline": true },
+                { "type": "textField", "bind": "{{description}}", "label": "Description", "placeholder": "Add a description (optional)", "multiline": true },
                 { "type": "keyValue", "rows": [
                   { "label": "When", "value": "{{preview.when}}" },
                   { "label": "Format", "value": "{{preview.format}}" },
